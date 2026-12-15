@@ -1,0 +1,20 @@
+
+# highlight: new
+
+# bundle title
+title: "Hanger\nQC"
+
+# bundle tooltip
+tooltip: |-
+  Modeless Hanger QC window.
+  Set rod size and material spacing rules on the left, audit results for the active view on the right.
+  Rules are saved to C:\\Temp\\Ribbon_HangerQC.json.
+
+
+# context directives are listed under `context` key, the order does not matter
+#context:
+#  - Selection
+
+
+# bundle author
+author: Mitchell Oatman

@@ -16,17 +16,19 @@ from System.Windows.Controls import (
 from System.Windows.Input import Keyboard, Key
 
 from Autodesk.Revit.DB import (
-    Transaction, TransactionGroup, FabricationPart, ConnectorType, XYZ, Line,
+    Transaction, TransactionGroup, TransactionStatus, FabricationPart, ConnectorType, XYZ, Line,
     Plane, SketchPlane, ViewType, FilteredElementCollector, ReferencePlane,
-    FamilyInstance, FamilyPlacementType, ElementTransformUtils, FamilySymbol, Element
+    FamilyInstance, FamilyPlacementType, ElementTransformUtils, FamilySymbol, Element,
+    ElementClassFilter, BuiltInParameter
 )
+from System import Guid
 from Autodesk.Revit.UI.Selection import ObjectType, ISelectionFilter
 from Autodesk.Revit.UI import TaskDialog
 from Autodesk.Revit.Exceptions import OperationCanceledException
 
 # False: plane is vertical (rod stays vertical on sloped pipe, ring is off by the slope angle).
 # True : plane is exactly perpendicular to the pipe (ring is square to the pipe, rod tilts with slope).
-MATCH_SLOPE = False
+MATCH_SLOPE = True
 
 TOL = 1e-6
 UP = XYZ.BasisZ
@@ -39,6 +41,15 @@ uidoc = __revit__.ActiveUIDocument
 
 def show(msg, title="Place Clamp At Point"):
     TaskDialog.Show(title, msg)
+
+
+def safe_rollback(obj):
+    """Roll back a Transaction or TransactionGroup only if it is still open."""
+    try:
+        if obj is not None and obj.GetStatus() == TransactionStatus.Started:
+            obj.RollBack()
+    except Exception:
+        pass
 
 
 # ==============================================================================
@@ -198,27 +209,75 @@ def get_axis(part):
     return pair if best > TOL else None
 
 
-def delete_script_reference_planes(doc):
-    """Deletes existing TEMPORARY and leftover CLAMP_PLANE_ reference planes."""
-    refs_to_delete = []
-    collector = FilteredElementCollector(doc).OfClass(ReferencePlane).WhereElementIsNotElementType()
+def is_script_name(name):
+    """True for names this tool creates (including the old fixed 'TEMPORARY')."""
+    return bool(name) and (name == "TEMPORARY"
+                           or name.startswith("CLAMP_PLANE_")
+                           or name.startswith("CLAMP_SP_"))
 
-    for rp in collector:
-        if rp.Name == "TEMPORARY" or (rp.Name and rp.Name.startswith("CLAMP_PLANE_")):
-            refs_to_delete.append(rp.Id)
 
-    for rid in refs_to_delete:
+def delete_script_reference_planes(doc, keep_id=None):
+    """Deletes leftover reference planes and unused sketch planes created by this tool.
+
+    keep_id: element id that must not be deleted (the sketch plane about to be used).
+    Sketch planes that still host a family instance (a placed clamp) are never deleted.
+    """
+    to_delete = []
+
+    for rp in FilteredElementCollector(doc).OfClass(ReferencePlane).WhereElementIsNotElementType():
         try:
-            doc.Delete(rid)
+            if is_script_name(rp.Name):
+                to_delete.append(rp.Id)
+        except Exception:
+            pass
+
+    for sp in FilteredElementCollector(doc).OfClass(SketchPlane):
+        try:
+            if keep_id is not None and sp.Id == keep_id:
+                continue
+            if not is_script_name(sp.Name):
+                continue
+            hosted = sp.GetDependentElements(ElementClassFilter(FamilyInstance))
+            if hosted is not None and hosted.Count > 0:
+                continue
+            to_delete.append(sp.Id)
+        except Exception:
+            pass
+
+    for eid in to_delete:
+        try:
+            doc.Delete(eid)
         except Exception:
             pass
 
 
+def unique_name(prefix):
+    return "{}{}".format(prefix, str(Guid.NewGuid())[:8])
+
+
 def try_name_sketch_plane_temporary(sketch_plane):
+    """Unique name so it can never collide with an existing plane name."""
     try:
-        sketch_plane.Name = "TEMPORARY"
+        sketch_plane.Name = unique_name("CLAMP_SP_")
     except Exception:
         pass
+
+
+def find_matching_sketch_plane(plane):
+    """Reuse an existing sketch plane of this tool if it is the same plane (within tolerance)."""
+    for sp in FilteredElementCollector(doc).OfClass(SketchPlane):
+        try:
+            if not is_script_name(sp.Name):
+                continue
+            p = sp.GetPlane()
+            if abs(p.Normal.DotProduct(plane.Normal)) < 1.0 - 1e-9:
+                continue
+            if abs((plane.Origin - p.Origin).DotProduct(p.Normal)) > 1e-4:
+                continue
+            return sp
+        except Exception:
+            pass
+    return None
 
 
 def create_temporary_reference_plane(doc, curview, plane):
@@ -228,53 +287,83 @@ def create_temporary_reference_plane(doc, curview, plane):
     cut_vec = plane.YVec
 
     ref_plane = doc.Create.NewReferencePlane(bubble_end, free_end, cut_vec, curview)
-    ref_plane.Name = "TEMPORARY"
+    try:
+        ref_plane.Name = unique_name("CLAMP_PLANE_")
+    except Exception:
+        pass
     return ref_plane
 
 
 def turn_off_workplane(curview):
     """Hides active work plane grid display when tool finishes."""
+    if doc.IsModifiable:
+        return  # a transaction is still open; do not start another
     t = Transaction(doc, "Hide Work Plane")
-    t.Start()
     try:
-        curview.HideActiveWorkPlane()
+        t.Start()
+        try:
+            curview.HideActiveWorkPlane()
+        except Exception:
+            pass
         delete_script_reference_planes(doc)
         t.Commit()
     except Exception:
-        t.RollBack()
+        safe_rollback(t)
 
 
 def place_on_plane(curview, symbol, origin, plane, up_vec):
     """Places clamp on active work plane and updates single TEMPORARY reference plane."""
     note = ""
+    step = "start"
+    t1 = None
+    t2 = None
     tg = TransactionGroup(doc, "Place clamp on work plane")
     tg.Start()
     try:
         # Step 1: Set Active View Sketch Plane
         t1 = Transaction(doc, "Set Work Plane")
         t1.Start()
-        sp = SketchPlane.Create(doc, plane)
-        try_name_sketch_plane_temporary(sp)
-        curview.SketchPlane = sp
-        curview.ShowActiveWorkPlane()
+        step = "create sketch plane"
+        sp = find_matching_sketch_plane(plane)
+        if sp is None:
+            sp = SketchPlane.Create(doc, plane)
+            try_name_sketch_plane_temporary(sp)
+        # Revit only lets a 2D view (plan, section, detail) use a work plane that is
+        # parallel to the view. Our plane is vertical and perpendicular to the pipe,
+        # so it can be the active work plane in 3D only. In 2D the clamp is placed
+        # directly on the sketch plane reference instead.
+        step = "set view work plane (3D only)"
+        if curview.ViewType == ViewType.ThreeD:
+            curview.SketchPlane = sp
+            curview.ShowActiveWorkPlane()
         t1.Commit()
 
         # Step 2: Reset TEMPORARY Reference Plane & Place Clamp
         t2 = Transaction(doc, "Reset TEMPORARY Reference Plane & Place Clamp")
         t2.Start()
-        
-        delete_script_reference_planes(doc)
-        rp = create_temporary_reference_plane(doc, curview, plane)
+
+        delete_script_reference_planes(doc, sp.Id)
+        # The temporary reference plane is only a visual aid. In plan and section
+        # views Revit rejects it when the plane is parallel to the view plane
+        # (e.g. a section looking along the pipe), so it must not stop placement.
+        rp = None
+        try:
+            rp = create_temporary_reference_plane(doc, curview, plane)
+        except Exception:
+            rp = None
 
         if not symbol.IsActive:
             symbol.Activate()
             doc.Regenerate()
 
         # Place family instance on active plane reference
+        step = "place family on sketch plane"
         inst = None
         try:
             inst = doc.Create.NewFamilyInstance(sp.GetPlaneReference(), origin, plane.XVec, symbol)
         except Exception:
+            if rp is None:
+                raise
             inst = doc.Create.NewFamilyInstance(rp.GetReference(), origin, plane.XVec, symbol)
 
         doc.Regenerate()
@@ -298,10 +387,38 @@ def place_on_plane(curview, symbol, origin, plane, up_vec):
         tg.Assimilate()
 
     except Exception as ex:
-        tg.RollBack()
-        raise ex
+        # Close innermost first so the group can roll back cleanly
+        safe_rollback(t2)
+        safe_rollback(t1)
+        safe_rollback(tg)
+        raise Exception("[{}] {}".format(step, ex))
 
     return note
+
+
+def horizontal_dir_for_vertical(curview, is_plan):
+    """Horizontal direction for the clamp rod on a vertical pipe, from the active view.
+
+    Plan views: the view's up (screen north). Other views: the view's right direction.
+    Falls back to world Y if the view direction has no horizontal component.
+    """
+    try:
+        v = curview.UpDirection if is_plan else curview.RightDirection
+        h = XYZ(v.X, v.Y, 0.0)
+        if h.GetLength() > 1e-3:
+            return h.Normalize()
+    except Exception:
+        pass
+    return XYZ.BasisY
+
+
+def family_always_vertical(symbol):
+    """True if the family has 'Always vertical' checked (it then ignores a tilted work plane)."""
+    try:
+        p = symbol.Family.get_Parameter(BuiltInParameter.FAMILY_ALWAYS_VERTICAL)
+        return p is not None and p.AsInteger() == 1
+    except Exception:
+        return False
 
 
 def main():
@@ -315,6 +432,11 @@ def main():
     if symbol is None:
         return
 
+    if MATCH_SLOPE and not is_plan and family_always_vertical(symbol):
+        show("The family '{}' has 'Always vertical' checked, so it stays plumb on a "
+             "sloped pipe and cannot follow the slope.\n\nOpen the family, go to Create > "
+             "Family Category and Parameters, uncheck 'Always vertical', then load it "
+             "back into the project.".format(symbol.Family.Name))
     placed, notes = 0, []
     try:
         while True:
@@ -332,25 +454,32 @@ def main():
             p0, p1 = axis
             d = (p1 - p0).Normalize()
             horiz = XYZ(d.X, d.Y, 0.0)
-            if horiz.GetLength() < 1e-3:
-                notes.append("Skipped {}: vertical run.".format(pref.ElementId.IntegerValue))
-                continue
-            horiz = horiz.Normalize()
             t = max(0.0, min(p0.DistanceTo(p1), (pref.GlobalPoint - p0).DotProduct(d)))
             origin = p0 + d.Multiply(t)
 
-            if horiz.X < -1e-6 or (abs(horiz.X) <= 1e-6 and horiz.Y < 0):
-                horiz = horiz.Negate()
-            if d.DotProduct(horiz) < 0:
-                d = d.Negate()
+            if horiz.GetLength() < 1e-3:
+                # Vertical run: the plane is horizontal (normal = pipe axis).
+                # Family Y (the rod) points along a horizontal direction taken from the view.
+                if d.Z < 0:
+                    d = d.Negate()
+                rod = horizontal_dir_for_vertical(curview, is_plan)
+                xvec = rod.CrossProduct(d).Normalize()
+                up_vec = rod
+                plane = Plane.CreateByOriginAndBasis(origin, xvec, rod)
+            else:
+                horiz = horiz.Normalize()
+                if horiz.X < -1e-6 or (abs(horiz.X) <= 1e-6 and horiz.Y < 0):
+                    horiz = horiz.Negate()
+                if d.DotProduct(horiz) < 0:
+                    d = d.Negate()
 
-            perp = UP.CrossProduct(horiz).Normalize()
-            up_vec = UP
-            if MATCH_SLOPE and not is_plan:
-                up_vec = d.CrossProduct(perp).Normalize()
-                if up_vec.Z < 0:
-                    up_vec = up_vec.Negate()
-            plane = Plane.CreateByOriginAndBasis(origin, perp, up_vec)
+                perp = UP.CrossProduct(horiz).Normalize()
+                up_vec = UP
+                if MATCH_SLOPE and not is_plan:
+                    up_vec = d.CrossProduct(perp).Normalize()
+                    if up_vec.Z < 0:
+                        up_vec = up_vec.Negate()
+                plane = Plane.CreateByOriginAndBasis(origin, perp, up_vec)
             try:
                 note = place_on_plane(curview, symbol, origin, plane, up_vec)
                 placed += 1
@@ -360,6 +489,8 @@ def main():
                 notes.append("Failed on {}: {}".format(pref.ElementId.IntegerValue, ex))
     finally:
         turn_off_workplane(curview)
+        if notes:
+            show("\n".join(notes))
 
 
 if __name__ == "__main__":

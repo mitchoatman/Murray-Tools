@@ -31,6 +31,16 @@ def get_fabrication_connector_info(fabPart):
                 pass
     return connector_info
 
+# Function to copy the built-in (read-only) Weight parameter into FP_Weight
+# Copies the display string (e.g. "94.05 lbm") since FP_Weight is a Text parameter
+def copy_weight_to_fp(elem):
+    try:
+        weight = get_parameter_value_by_name_AsValueString(elem, 'Weight')
+        if weight:
+            set_parameter_by_name(elem, 'FP_Weight', weight)
+    except:
+        pass
+
 # Function to check out elements in one operation
 def checkout_elements(element_ids):
     if not doc.IsWorkshared or not element_ids:
@@ -106,6 +116,8 @@ if selection:
                 set_parameter_by_name(x, 'FP_Cut Type', get_parameter_value_by_name_AsValueString(x, 'Cut Type'))
             except:
                 pass
+
+            copy_weight_to_fp(x)
 
             try:
                 set_parameter_by_name(x, 'FP_CID', x.ItemCustomId)
@@ -365,6 +377,8 @@ else:
                 setp(x, 'FP_Cut Type', cut_type)
         except Exception:
             pass
+
+        copy_weight_to_fp(x)
 
 
     # 5, 6, 7 fab hangers

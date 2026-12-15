@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hanger QC</title>
+<style>
+  :root {
+    --yellow: #FFE716;
+    --ink: #111111;
+    --muted: #5c5c5c;
+    --line: #cfcfcf;
+    --soft: #f4f4f4;
+    --bg: #ffffff;
+    --bad: #b3001b;
+    --good: #1d6b2f;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; font-family: Arial, Helvetica, sans-serif; font-size: 13px; color: var(--ink);
+    background: var(--bg); display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    background: var(--yellow); border-bottom: 2px solid var(--ink); padding: 8px 14px;
+    display: flex; align-items: baseline; gap: 16px; flex: 0 0 auto;
+  }
+  header h1 { margin: 0; font-size: 16px; }
+  header .meta { color: var(--ink); font-size: 12px; }
+  main { flex: 1 1 auto; display: flex; min-height: 0; }
+  #left { width: 460px; min-width: 340px; max-width: 70vw; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
+  #splitter { width: 5px; cursor: col-resize; background: var(--soft); border-right: 1px solid var(--line); flex: 0 0 auto; }
+  #splitter:hover { background: var(--yellow); }
+  #right { flex: 1 1 auto; min-width: 0; overflow: auto; padding: 14px 18px 30px; }
+  #rules { flex: 1 1 auto; overflow: auto; padding: 12px 14px; }
+  #actions { flex: 0 0 auto; border-top: 1px solid var(--line); padding: 10px 14px; background: var(--soft); }
+  #actions .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #banner { display: none; margin-bottom: 10px; padding: 8px 10px; border: 1px solid var(--bad); color: var(--bad); background: #fff; font-weight: bold; }
+  #banner.info { border-color: var(--ink); color: var(--ink); background: var(--soft); font-weight: normal; }
+
+  .note { color: var(--muted); font-size: 12px; margin: 0 0 10px; line-height: 1.35; }
+  fieldset { border: 1px solid var(--line); margin: 0 0 12px; padding: 10px 10px 10px; }
+  legend { font-weight: bold; padding: 0 6px; }
+  .card { border: 1px solid var(--line); background: var(--soft); padding: 8px; margin-bottom: 8px; }
+  .card-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .card-head .title { font-weight: bold; font-size: 13px; flex: 1 1 auto; word-break: break-word; }
+  .card .card-note { color: var(--muted); font-size: 11px; margin: 0 0 6px; line-height: 1.3; }
+  .brow { display: grid; grid-template-columns: 1fr 1fr 30px; gap: 6px; margin-bottom: 4px; }
+  .brow.hdr { font-weight: bold; font-size: 12px; margin-bottom: 2px; }
+  input[type=text] {
+    width: 100%; height: 26px; padding: 2px 6px; border: 1px solid #9a9a9a; font: inherit; background: #fff;
+  }
+  input[type=text]:focus { outline: 2px solid var(--yellow); border-color: var(--ink); }
+  button {
+    font: inherit; height: 26px; padding: 0 10px; border: 1px solid var(--ink); background: #fff; color: var(--ink); cursor: pointer;
+  }
+  button:hover { background: var(--soft); }
+  button.primary { background: var(--yellow); font-weight: bold; height: 30px; padding: 0 18px; }
+  button.primary:hover { background: #f3d900; }
+  button.x { border-color: var(--bad); color: var(--bad); font-weight: bold; padding: 0; width: 28px; }
+  button.link { border: none; background: none; text-decoration: underline; padding: 0 2px; height: auto; }
+  button:disabled { opacity: .5; cursor: default; }
+  label.chk { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+
+  .empty { color: var(--muted); padding: 40px 10px; text-align: center; }
+  .runmeta { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .chip { border: 1px solid var(--ink); padding: 6px 12px; min-width: 110px; background: #fff; }
+  .chip b { display: block; font-size: 20px; line-height: 1.1; }
+  .chip.bad { background: var(--yellow); }
+  h2 { font-size: 14px; margin: 18px 0 6px; padding-bottom: 3px; border-bottom: 2px solid var(--ink); display: flex; align-items: center; gap: 10px; }
+  h2 .count { font-weight: normal; color: var(--muted); }
+  table { border-collapse: collapse; width: 100%; margin-bottom: 6px; }
+  th { background: var(--yellow); text-align: left; padding: 5px 8px; border: 1px solid var(--ink); font-size: 12px; position: sticky; top: 0; }
+  td { padding: 4px 8px; border: 1px solid var(--line); vertical-align: top; }
+  tr:nth-child(even) td { background: #fafafa; }
+  td.bad { color: var(--bad); font-weight: bold; }
+  td.good { color: var(--good); }
+  a.eid { color: var(--ink); font-weight: bold; text-decoration: underline; cursor: pointer; }
+  a.eid:hover { background: var(--yellow); }
+  .zero { border: 2px solid var(--ink); background: var(--yellow); padding: 10px 12px; font-weight: bold; margin-bottom: 10px; }
+  .fallback { margin-top: 14px; padding: 8px 10px; border: 1px solid var(--ink); background: var(--soft); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hanger QC</h1>
+  <span class="meta" id="projectMeta"></span>
+</header>
+<main>
+  <section id="left">
+    <div id="rules">
+      <div id="banner"></div>
+      <p class="note">Add size ranges. A pipe uses the first range whose "Up To Size" is greater than or equal to its size. Use 999 as the catch-all for the largest sizes.</p>
+
+      <fieldset>
+        <legend>Min Rod Size (Inches) by Pipe Size</legend>
+        <div id="rodTable"></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Max Horizontal Hanger Spacing (Feet) by Material</legend>
+        <p class="note" id="matNote">Groups are created from the pipe materials in the model.</p>
+        <div id="groups"></div>
+      </fieldset>
+
+      <label class="chk"><input type="checkbox" id="chkDetails"> List individual passing hanger line items below summary</label>
+    </div>
+    <div id="actions">
+      <div class="row">
+        <button class="primary" id="btnRun" disabled>Run Audit</button>
+        <button id="btnRescan" disabled>Refresh Materials</button>
+        <button id="btnDefaults" disabled>Defaults</button>
+        <span id="status" class="note" style="margin:0"></span>
+      </div>
+    </div>
+  </section>
+  <div id="splitter" title="Drag to resize"></div>
+  <section id="right">
+    <div id="results"><div class="empty">Set the hanger rules on the left, then click Run Audit.<br>The audit covers the elements visible in the active Revit view.</div></div>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var wv = (window.chrome && window.chrome.webview) ? window.chrome.webview : null;
+  function post(o) { if (wv) wv.postMessage(JSON.stringify(o)); }
+  var $ = function (id) { return document.getElementById(id); };
+  var lastResults = null;
+
+  // ---------- helpers ----------
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function fmt(n) { return String(+(+n).toFixed(4)); }
+  function parseNum(t) {
+    t = String(t == null ? '' : t).replace(/"/g, '').trim();
+    if (!t) return NaN;
+    var m = t.match(/^(\d+)\s+(\d+)\/(\d+)$/);
+    if (m) return +m[1] + (+m[2]) / (+m[3]);
+    m = t.match(/^(\d+)\/(\d+)$/);
+    if (m) return (+m[1]) / (+m[2]);
+    return /^(\d+\.?\d*|\.\d+)$/.test(t) ? parseFloat(t) : NaN;
+  }
+  function showBanner(msg, info) {
+    var b = $('banner');
+    if (!msg) { b.style.display = 'none'; return; }
+    b.className = info ? 'info' : '';
+    b.textContent = msg; b.style.display = 'block';
+    b.scrollIntoView({ block: 'nearest' });
+  }
+  function setBusy(on, what) {
+    ['btnRun', 'btnRescan', 'btnDefaults'].forEach(function (id) { $(id).disabled = on; });
+    $('status').textContent = on ? (what || 'Working') + '...' : '';
+  }
+
+  // ---------- range tables ----------
+  function makeTable(sizeLabel, valueLabel) {
+    var wrap = document.createElement('div');
+    wrap.className = 'btable';
+    wrap.innerHTML = '<div class="brow hdr"><span>' + esc(sizeLabel) + '</span><span>' + esc(valueLabel) + '</span><span></span></div><div class="rows"></div>';
+    var rows = wrap.querySelector('.rows');
+    wrap.addRow = function (s, v, focus) {
+      var r = document.createElement('div');
+      r.className = 'brow';
+      r.innerHTML = '<input type="text" class="sz" inputmode="decimal"><input type="text" class="vl" inputmode="decimal"><button class="x" title="Remove range">X</button>';
+      r.querySelector('.sz').value = s == null ? '' : s;
+      r.querySelector('.vl').value = v == null ? '' : v;
+      r.querySelector('.x').onclick = function () { rows.removeChild(r); };
+      rows.appendChild(r);
+      if (focus) r.querySelector('.sz').focus();
+    };
+    return wrap;
+  }
+  function buildTable(sizeLabel, valueLabel, valueKey, breaks) {
+    var t = makeTable(sizeLabel, valueLabel);
+    t.valueKey = valueKey;
+    (breaks || []).forEach(function (b) { t.addRow(fmt(b.max_size), fmt(b[valueKey])); });
+    return t;
+  }
+  function readTable(t, label) {
+    var out = [], seen = {};
+    var rows = t.querySelectorAll('.rows .brow');
+    for (var i = 0; i < rows.length; i++) {
+      var s = parseNum(rows[i].querySelector('.sz').value);
+      var v = parseNum(rows[i].querySelector('.vl').value);
+      if (!(s > 0) || !(v > 0)) throw new Error(label + ': every row needs a number greater than 0 in both boxes.');
+      if (seen[s]) throw new Error(label + ': two rows have the same "Up To Size".');
+      seen[s] = true;
+      var o = { max_size: s }; o[t.valueKey] = v; out.push(o);
+    }
+    if (!out.length) throw new Error(label + ': add at least one range.');
+    out.sort(function (a, b) { return a.max_size - b.max_size; });
+    return out;
+  }
+
+  // ---------- rules panel ----------
+  var rodTable = null;
+  function addGroup(g) {
+    var card = document.createElement('div');
+    card.className = 'card';
+    card.dataset.material = g.material;
+    card.dataset.note = g.note || '';
+    card.innerHTML = '<div class="card-head"><span class="title"></span><button class="add">+ Add Range</button><button class="rem x" style="width:auto;padding:0 8px">Remove Group</button></div>' +
+      (g.note ? '<p class="card-note"></p>' : '');
+    card.querySelector('.title').textContent = g.material;
+    if (g.note) card.querySelector('.card-note').textContent = g.note;
+    var t = buildTable('Up To Size (")', 'Max Spacing (ft)', 'spacing', g.breaks);
+    card.appendChild(t);
+    card._table = t;
+    card.querySelector('.add').onclick = function () { t.addRow('', '', true); };
+    card.querySelector('.rem').onclick = function () { card.parentNode.removeChild(card); };
+    $('groups').appendChild(card);
+  }
+  function renderSpecs(specs) {
+    $('rodTable').innerHTML = '';
+    rodTable = buildTable('Up To Size (")', 'Min Rod Size (")', 'rod_size', specs.rod_breaks);
+    $('rodTable').appendChild(rodTable);
+    var add = document.createElement('button');
+    add.textContent = '+ Add Range'; add.style.marginTop = '6px';
+    add.onclick = function () { rodTable.addRow('', '', true); };
+    $('rodTable').appendChild(add);
+
+    $('groups').innerHTML = '';
+    (specs.spacing_groups || []).forEach(addGroup);
+    $('chkDetails').checked = !!specs.show_passing_details;
+  }
+  function readSpecs() {
+    var specs = { version: 2, show_passing_details: $('chkDetails').checked, spacing_groups: [] };
+    specs.rod_breaks = readTable(rodTable, 'Rod sizes');
+    var cards = $('groups').querySelectorAll('.card');
+    for (var i = 0; i < cards.length; i++) {
+      var c = cards[i];
+      specs.spacing_groups.push({
+        material: c.dataset.material,
+        note: c.dataset.note || '',
+        breaks: readTable(c._table, 'Spacing for ' + c.dataset.material)
+      });
+    }
+    return specs;
+  }
+
+  // ---------- results ----------
+  function idLink(id) { return '<a class="eid" data-ids="' + esc(id) + '" title="Select in Revit">' + esc(id) + '</a>'; }
+  function table(cols, rows) {
+    var h = '<table><thead><tr>' + cols.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>';
+    rows.forEach(function (r) { h += '<tr>' + r.join('') + '</tr>'; });
+    return h + '</tbody></table>';
+  }
+  function td(v, cls) { return '<td' + (cls ? ' class="' + cls + '"' : '') + '>' + v + '</td>'; }
+  function hangerRows(list) {
+    return list.map(function (r) {
+      return [td(idLink(r.hanger)), td(idLink(r.host)), td(esc(r.size)), td(esc(r.material)),
+        td(esc(r.rod)), td(r.rod_ok ? 'OK' : 'FAIL (Undersized)', r.rod_ok ? 'good' : 'bad'),
+        td(esc(r.spacing)), td(esc(r.max)), td(r.spacing_ok ? 'PASS' : 'FAIL (Over Max)', r.spacing_ok ? 'good' : 'bad')];
+    });
+  }
+  var HANGER_COLS = ['Hanger ID', 'Host Pipe ID', 'Pipe Size', 'Part Material', 'Rod Size (Act / Req)', 'Rod Status', 'Hanger Spacing', 'Max Allowed', 'Spacing Status'];
+
+  function renderResults(m) {
+    lastResults = m;
+    var s = m.summary, h = '';
+    h += '<div class="runmeta">View: <b>' + esc(m.view) + '</b> &nbsp;|&nbsp; ' + esc(m.project || '') + ' &nbsp;|&nbsp; ' + esc(new Date().toLocaleTimeString()) + ' &nbsp;|&nbsp; ' + esc(m.seconds) + ' s</div>';
+    h += '<div class="chips">' +
+      chip(s.passed, 'Passed', false) + chip(s.missing, 'Missing hanger pipes', s.missing > 0) +
+      chip(s.rod_fail, 'Undersized rods', s.rod_fail > 0) + chip(s.space_fail, 'Over-spaced runs', s.space_fail > 0) +
+      chip(s.total, 'Total checked', false) + '</div>';
+
+    var failIds = [];
+    m.violations.forEach(function (r) { failIds.push(r.hanger); });
+    m.missing.forEach(function (r) { failIds.push(r.id); });
+    if (failIds.length) {
+      h += '<button id="btnSelFail">Select all failures in Revit (' + failIds.length + ')</button>';
+    }
+
+    if (!m.missing.length && !m.violations.length && !m.unhosted.length) {
+      h += '<div class="zero">Zero QC violations found. All hosted hangers meet rod size and max spacing requirements.</div>';
+    }
+    if (m.missing.length) {
+      h += '<h2>Horizontal pipes missing hangers (over 10\' long and over 5\' elevation) <span class="count">' + m.missing.length + '</span></h2>';
+      h += table(['Pipe Element ID', 'Pipe Size', 'Part Material', 'Pipe Length', 'Centerline Elev', 'QC Flag'],
+        m.missing.map(function (r) { return [td(idLink(r.id)), td(esc(r.size)), td(esc(r.material)), td(esc(r.length)), td(esc(r.elev)), td('FAIL (Missing Hanger)', 'bad')]; }));
+    }
+    if (m.unhosted.length) {
+      h += '<h2>Unhosted / invalid hangers <span class="count">' + m.unhosted.length + '</span></h2><p>' +
+        m.unhosted.map(idLink).join(', ') + '</p>';
+    }
+    if (m.violations.length) {
+      h += '<h2>QC violations found <span class="count">' + m.violations.length + '</span></h2>' + table(HANGER_COLS, hangerRows(m.violations));
+    }
+    if (m.passed_groups.length) {
+      h += '<h2>Rolled-up summary of passing runs</h2>' + table(
+        ['Pipe Group', 'Pipe Size', 'Part Material', 'Rod Size (Act / Req)', 'Hanger Count', 'Max Allowed', 'QC Status'],
+        m.passed_groups.map(function (g) { return [td(esc(g.group)), td(esc(g.size)), td(esc(g.material)), td(esc(g.rod)), td(esc(g.count)), td(esc(g.max)), td('PASS', 'good')]; }));
+    }
+    if (m.passed_detail && m.passed_detail.length) {
+      h += '<h2>Detailed list of passing hangers <span class="count">' + m.passed_detail.length + '</span></h2>' + table(HANGER_COLS, hangerRows(m.passed_detail));
+    }
+    if (m.fallback_materials && m.fallback_materials.length) {
+      h += '<div class="fallback"><b>Note:</b> No spacing group is set up for: ' + m.fallback_materials.map(esc).join(', ') +
+        '. The fallback of ' + esc(m.fallback_ft) + ' ft was used for these materials.</div>';
+    }
+    $('results').innerHTML = h;
+    var b = $('btnSelFail');
+    if (b) b.onclick = function () { post({ cmd: 'select', ids: failIds }); };
+  }
+  function chip(n, label, bad) { return '<div class="chip' + (bad ? ' bad' : '') + '"><b>' + esc(n) + '</b>' + esc(label) + '</div>'; }
+
+  // ---------- events ----------
+  $('results').addEventListener('click', function (e) {
+    var a = e.target.closest ? e.target.closest('a.eid') : null;
+    if (a) post({ cmd: 'select', ids: [parseInt(a.dataset.ids, 10)] });
+  });
+  $('btnRun').onclick = function () {
+    showBanner('');
+    var specs;
+    try { specs = readSpecs(); } catch (ex) { showBanner(ex.message); return; }
+    post({ cmd: 'run', specs: specs });
+  };
+  $('btnRescan').onclick = function () {
+    showBanner('');
+    var specs;
+    try { specs = readSpecs(); } catch (ex) { showBanner(ex.message); return; }
+    post({ cmd: 'rescan', specs: specs });
+  };
+  $('btnDefaults').onclick = function () {
+    showBanner('');
+    post({ cmd: 'defaults', specs: { show_passing_details: $('chkDetails').checked } });
+  };
+
+  var handlers = {
+    specs: function (m) {
+      renderSpecs(m.specs);
+      $('projectMeta').textContent = (m.project || '') + (m.view ? '  |  Active view: ' + m.view : '');
+      $('matNote').textContent = 'Groups are created for the ' + (m.materials == null ? '' : m.materials + ' ') +
+        'pipe materials found in the model and pre-filled from Table 313.3 where the material is recognized (cast iron uses 8 ft). ' +
+        'Other materials start at 10 ft. Defaults restores the starting values. Materials with no group are checked at 10 ft.';
+      if (m.defaults) showBanner('Starting values restored. Click Run Audit to save and run.', true);
+      else if (m.added && m.added.length) showBanner('Added: ' + m.added.join(', '), true);
+      else if (m.added) showBanner('No new materials found.', true);
+      setBusy(false);
+    },
+    busy: function (m) { setBusy(true, m.what); },
+    results: function (m) { setBusy(false); renderResults(m); },
+    error: function (m) { setBusy(false); showBanner(m.message || 'Error'); }
+  };
+  if (wv) {
+    wv.addEventListener('message', function (e) {
+      var m; try { m = JSON.parse(e.data); } catch (_) { return; }
+      if (m && handlers[m.type]) handlers[m.type](m);
+    });
+  }
+  window.__hqc = { handle: function (m) { if (handlers[m.type]) handlers[m.type](m); } };   // for offline testing
+
+  // ---------- splitter ----------
+  (function () {
+    var sp = $('splitter'), left = $('left'), drag = false;
+    sp.addEventListener('mousedown', function (e) { drag = true; e.preventDefault(); });
+    window.addEventListener('mouseup', function () { drag = false; });
+    window.addEventListener('mousemove', function (e) { if (drag) left.style.width = Math.max(340, Math.min(e.clientX, window.innerWidth * 0.7)) + 'px'; });
+  })();
+
+  post({ cmd: 'ready' });
+})();
+</script>
+</body>
+</html>

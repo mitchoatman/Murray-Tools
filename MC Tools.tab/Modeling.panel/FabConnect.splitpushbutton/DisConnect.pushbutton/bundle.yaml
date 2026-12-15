@@ -1,7 +1,0 @@
-title:
-  en_us: Disconnect
-tooltip:
-  en_us: |
-    Disconnect all connectors of fabrication Pipework and Ductwork.
-
-author: "{{author}}"

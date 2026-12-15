@@ -2171,6 +2171,32 @@ def insert_tab(raw, ti, pos, data):
     return new
 
 
+def new_tab_bytes(name, tabid):
+    """A tab record with no buttons, laid out exactly like the empty tabs Fabrication itself writes: tag, size, name block,
+    mode 0 (included in fill), the tab number, 16 bytes of zeros, then the empty button list ([size 4][count 0])."""
+    nm = name.encode('utf-16le') + b'\x00\x00'
+    n = len(name) + 1
+    body = struct.pack('<II', 2 * n + 28, n) + nm + struct.pack('<6I', 0, tabid, 0, 0, 0, 0) + struct.pack('<II', 4, 0)
+    return struct.pack('<I', 0x2033C1) + struct.pack('<I', len(body)) + body
+
+
+def add_tab(raw, ti, name):
+    """Add a new empty tab at the end of a template. Returns (new bytes, position of the new tab). The tab number is one more
+    than the highest in the template (numbers are ids and may have gaps)."""
+    lay = layout(raw)
+    tpl = lay['templates'][ti]
+    name = (name or '').strip()
+    if not name:
+        raise ValueError('Type a name for the new tab.')
+    if len(name) > 200 or any(ord(c) < 32 for c in name):
+        raise ValueError('That tab name is not allowed.')
+    if any(t['name'].strip().lower() == name.lower() for t in tpl['tabs']):
+        raise ValueError('This template already has a tab named %r.' % name)
+    ids = [U(raw, tab_flag_pos(raw, t['x']) + 4) for t in tpl['tabs']]
+    tid = (max(ids) if ids else 0) + 1
+    return insert_tab(raw, ti, None, new_tab_bytes(name, tid)), len(tpl['tabs'])
+
+
 def tab_blocks_bytes(raw, ti, tabi):
     """Every button record of one tab, as bytes (used for bulk edits and to remember what to undo to)."""
     lay = layout(raw)
@@ -2531,6 +2557,16 @@ def selftest(path):
     ntabs = len(lay['templates'][tidx]['tabs'])
     check('delete a whole tab: valid, one tab fewer (%d -> %d), template and collection sizes follow' % (ntabs, len(layout(dt)['templates'][tidx]['tabs'])), not validate(dt) and len(layout(dt)['templates'][tidx]['tabs']) == ntabs - 1 and len(dt) == len(raw) - len(tdat))
     check('...putting it back at the same place gives the original exactly', bytes(insert_tab(dt, tidx, taidx, tdat)) == raw)
+    nt, npos = add_tab(raw, tidx, 'New Tab Selftest')
+    nt = bytes(nt)
+    check('add a new empty tab: valid, one tab more, at the end, empty, included in fill', not validate(nt) and npos == ntabs and len(layout(nt)['templates'][tidx]['tabs']) == ntabs + 1
+          and layout(nt)['templates'][tidx]['tabs'][-1]['name'] == 'New Tab Selftest' and not layout(nt)['templates'][tidx]['tabs'][-1]['blocks'] and not tab_excluded(nt, layout(nt)['templates'][tidx]['tabs'][-1]))
+    check('...deleting it again gives the original exactly', bytes(delete_tab(nt, tidx, npos)) == raw)
+    try:
+        add_tab(nt, tidx, 'new tab selftest')
+        check('a second tab with the same name is refused', False)
+    except ValueError:
+        check('a second tab with the same name is refused', True)
     lt = bytes(delete_tab(raw, tidx, 0)); check('deleting the first tab works the same way and undoes exactly', not validate(lt) and bytes(insert_tab(lt, tidx, 0, tab_bytes(raw, tidx, 0))) == raw)
     try:
         delete_tab(dt if ntabs == 2 else raw, tidx, 0) if ntabs == 2 else (_ for _ in ()).throw(ValueError('skip'))
@@ -2835,6 +2871,184 @@ class PictureIndex(object):
 
 class _Stale(ValueError):
     """The page sent an edit based on an out-of-date view of the file."""
+
+
+# ---------------------------------------------------------------- services: change template, new service
+# A service record: [tag][size][header size][service id][name][3 more strings: two unnamed, then the group][template id]...
+# then the rest of the header, then the entries. The service points at its palette (template) by the template's id, so
+# changing the template of a service is one number. A new service is a copy of an existing one with its own id and name.
+_SVC_INSIDE = 2548        # the record that starts at offset 24 ends this many bytes after the service collection (same in every map seen)
+
+
+def _svc_str(raw, o, lim):
+    if o + 4 > lim:
+        return None
+    n = U(raw, o)
+    if not 1 <= n < 500 or o + 4 + 2 * n > lim:
+        return None
+    b = raw[o + 4:o + 4 + 2 * n]
+    if b[-2:] != b'\x00\x00':
+        return None
+    try:
+        t = b[:-2].decode('utf-16le')
+    except Exception:
+        return None
+    return None if any(ord(c) < 32 for c in t) else (t, o + 4 + 2 * n)
+
+
+def service_records(raw):
+    """(collection start, collection end, [(start, end)] of every service record), walked by the record sizes."""
+    c0 = raw.find(TAG_COLLECTION)
+    if c0 < 0:
+        raise ValueError('no service collection')
+    ce = c0 + 8 + U(raw, c0 + 4)
+    out, s = [], c0 + 16
+    while s < ce and raw[s:s + 4] == TAG_SERVICE:
+        e = s + 8 + U(raw, s + 4)
+        out.append((s, e))
+        s = e
+    if s != ce or U(raw, c0 + 12) != len(out):
+        raise ValueError('the service list is not laid out as expected; nothing changed')
+    return c0, ce, out
+
+
+def service_model(raw, s, e):
+    n = U(raw, s + 16)
+    if not 1 <= n < 300 or s + 20 + 2 * n > e or raw[s + 18 + 2 * n:s + 20 + 2 * n] != b'\x00\x00':
+        raise ValueError('a service record has a layout I do not recognise; nothing changed')
+    f, o = [], s + 20 + 2 * n
+    for _ in range(3):
+        x = _svc_str(raw, o, e)
+        if not x:
+            raise ValueError('a service record has a layout I do not recognise; nothing changed')
+        f.append((o, x[0], x[1]))
+        o = x[1]
+    hdr_end = s + 12 + U(raw, s + 8)
+    if o + 4 > hdr_end or hdr_end > e:
+        raise ValueError('a service record has a layout I do not recognise; nothing changed')
+    return {'s': s, 'e': e, 'id': U(raw, s + 12), 'name': raw[s + 20:s + 18 + 2 * n].decode('utf-16le'), 'f': f,
+            'group': f[2][1], 'ref_pos': o, 'ref': U(raw, o), 'hdr_end': hdr_end}
+
+
+def all_template_ids(raw):
+    """The id of every template, in template order (the id sits right after the template's name)."""
+    out = []
+    for t in layout(raw)['templates']:
+        o, got = t['t'] + 8, None
+        while o < t['te']:
+            st, en = _str_at(raw, o, t['te'])
+            if st:
+                got = en
+                break
+            o += 1
+        out.append(U(raw, got + 4) if got else -1)
+    return out
+
+
+def _svc_check_name(text, what):
+    text = (text or '').strip()
+    if not text:
+        raise ValueError('Type a %s.' % what)
+    if len(text) > 120 or any(ord(c) < 32 or ord(c) > 255 for c in text):
+        raise ValueError('That %s is not allowed (up to 120 ordinary characters).' % what)
+    return text
+
+
+def set_service_refs(raw, pairs):
+    """Point services at templates: pairs = [(service position, template id)]. Same size. Returns (new bytes, [(position, old id)])."""
+    c0, ce, recs = service_records(raw)
+    new, olds = bytearray(raw), []
+    for k, tid in pairs:
+        if not 0 <= k < len(recs):
+            raise ValueError('no such service')
+        m = service_model(raw, *recs[k])
+        olds.append((k, m['ref']))
+        struct.pack_into('<I', new, m['ref_pos'], tid)
+    return new, olds
+
+
+def change_service_template(raw, k, ti):
+    ids = all_template_ids(raw)
+    if not 0 <= ti < len(ids) or ids[ti] < 0:
+        raise ValueError('no such template')
+    return set_service_refs(raw, [(k, ids[ti])])
+
+
+def _svc_splice(raw, c0, ce, pos, dellen, data, count_delta):
+    """Replace dellen bytes at pos (inside the service collection) with data and fix every size that encloses them: the
+    collection (two sizes and the count), the record that starts at offset 24 and the stream size."""
+    delta = len(data) - dellen
+    new = bytearray(raw)
+
+    def bump(off, d):
+        struct.pack_into('<I', new, off, (U(raw, off) + d) & 0xFFFFFFFF)
+    bump(c0 + 4, delta)
+    bump(c0 + 8, delta)
+    bump(c0 + 12, count_delta)
+    bump(24, delta)
+    bump(20, delta)
+    new[pos:pos + dellen] = data
+    return new
+
+
+def add_service(raw, src, name, group, ti):
+    """A new service at the end of the list, copied from service 'src' (its settings and entries), with its own name, group and
+    template. Returns (new bytes, position of the new service)."""
+    c0, ce, recs = service_records(raw)
+    if not 0 <= src < len(recs):
+        raise ValueError('pick the service to copy the settings from')
+    name = _svc_check_name(name, 'service name')
+    group = (group or '').strip()
+    if group:
+        group = _svc_check_name(group, 'group name')
+    models = [service_model(raw, *r) for r in recs]
+    if any(m['name'].strip().lower() == name.lower() for m in models):
+        raise ValueError('There is already a service named %r.' % name)
+    ids = all_template_ids(raw)
+    if ti is None or ti < 0:
+        ref = models[src]['ref']
+    elif ti < len(ids) and ids[ti] >= 0:
+        ref = ids[ti]
+    else:
+        raise ValueError('no such template')
+    m = models[src]
+    s, e = m['s'], m['e']
+
+    def lps(t):
+        return struct.pack('<I', len(t) + 1) + t.encode('utf-16le') + b'\x00\x00'
+    f = m['f']
+    head = (struct.pack('<I', max(x['id'] for x in models) + 1) + lps(name) + raw[f[0][0]:f[1][2]] + lps(group)
+            + struct.pack('<I', ref) + raw[m['ref_pos'] + 4:m['hdr_end']])
+    body = raw[m['hdr_end']:e]
+    rec = struct.pack('<III', 0x6C090A, len(head) + len(body) + 4, len(head)) + head + body
+    new = _svc_splice(raw, c0, ce, ce, 0, rec, 1)
+    return new, len(recs)
+
+
+def delete_last_service(raw, k):
+    """Undo of add_service: take the record at position k (it must be the last one) out again."""
+    c0, ce, recs = service_records(raw)
+    if k != len(recs) - 1:
+        raise ValueError('that service is not the last one')
+    s, e = recs[k]
+    return _svc_splice(raw, c0, ce, s, e - s, b'', -1)
+
+
+def service_problems(raw):
+    p = []
+    try:
+        c0, ce, recs = service_records(raw)
+        for s, e in recs:
+            service_model(raw, s, e)
+    except ValueError as ex:
+        return [str(ex)]
+    if U(raw, c0 + 8) != U(raw, c0 + 4) - 4:
+        p.append('service collection sizes disagree')
+    if U(raw, 20) != len(raw) - 24:
+        p.append('stream size field is wrong')
+    if 28 + U(raw, 24) - ce != _SVC_INSIDE:
+        p.append('the record around the services does not end where it should')
+    return p
 
 
 class Session(object):
@@ -3536,8 +3750,10 @@ class Session(object):
 
     def _lib_listing(self):
         """Progress while the part list is not complete yet, else None."""
-        if self.lib_ready or not self.lib_building:
+        if self.lib_ready:
             return None
+        if not self.lib_building:
+            return {'done': 0, 'total': 0} if getattr(self, '_lib_loading', False) else None
         return {'done': self.lib_prog['done'], 'total': self.lib_prog['total']}
 
     def _lib_maps(self):
@@ -3566,19 +3782,24 @@ class Session(object):
         while you wait: until it is ready the pane works from FOLDERS.MAP and one folder at a time)."""
         if not self.lib_loaded:
             self.lib_loaded = True
+            self._lib_loading = True
             th = threading.Thread(target=self._lib_load_bg, name='fabmap-lib-load')
             th.daemon = True
             th.start()
 
     def _lib_load_bg(self):
-        got = self._lib_load()
-        if got and not self.lib_building and not self.lib_files:
-            files, complete, at = got
-            self.lib_files = files
-            self._lib_maps_for = None
-            if complete:
-                self._lib_maps()                          # build the folder maps first, then say the list is ready
-            self.lib_ready, self.lib_scanned_at = complete, at
+        try:
+            got = self._lib_load()
+            if got and not self.lib_building and not self.lib_files:
+                files, complete, at = got
+                self.lib_files = files
+                self._lib_maps_for = None
+                if complete:
+                    self._lib_maps()                          # build the folder maps first, then say the list is ready
+                self.lib_ready, self.lib_scanned_at = complete, at
+        finally:
+            self._lib_loading = False
+        self._lib_kick()          # search must cover every folder: list them all by itself (nothing to click) unless a fresh saved list exists
 
     def _seed_subs(self):
         """folder -> its sub-folders, from FOLDERS.MAP (memory only)."""
@@ -3667,6 +3888,45 @@ class Session(object):
             self.samples.update(state='done', path=out, message='%d parts' % len(pick))
         except Exception as ex:
             self.samples.update(state='error', message='%s: %s' % (type(ex).__name__, ex))
+
+    def open_folder(self):
+        """Show the folder of the service.map being edited in File Explorer, with the file selected (Windows)."""
+        import subprocess
+        with self.lock:
+            path = self._need()['path']
+        folder = os.path.dirname(path)
+        if not os.path.isdir(folder):
+            raise ValueError('The folder %s was not found.' % folder)
+        if os.name == 'nt':
+            if os.path.isfile(path):
+                subprocess.Popen('explorer /select,"%s"' % os.path.normpath(path))
+            else:
+                os.startfile(folder)
+        else:
+            subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', folder])
+        return {'msg': 'Opened %s' % folder, 'folder': folder}
+
+    def copy_to_egnyte(self):
+        """Copy the saved service.map to the same place on the Egnyte drive: C:\\Egnyte\\... becomes Z:\\... (the same replacement
+        as the Send To batch file). Overwrites the file there. Settings egnyte_from / egnyte_to in Ribbon_FABCADMEP-Path.json can change it."""
+        import shutil
+        with self.lock:
+            path = self._need()['path']
+        frm = (self.cfg.get('egnyte_from') or 'C:\\Egnyte\\').replace('/', '\\')
+        to = (self.cfg.get('egnyte_to') or 'Z:\\').replace('/', '\\')
+        flat = path.replace('/', '\\')
+        if not flat.lower().startswith(frm.lower()):
+            raise ValueError('This service.map is not under %s, so there is no Egnyte location to copy it to.' % frm)
+        target = to + flat[len(frm):]
+        if os.sep == '/':
+            target = target.replace('\\', '/')
+        folder = os.path.dirname(target)
+        if not os.path.isdir(folder):
+            raise ValueError('The Egnyte folder %s was not found. Is the Z: drive connected?' % folder)
+        if not os.path.isfile(path):
+            raise ValueError('The file %s was not found.' % path)
+        shutil.copy2(path, target)
+        return {'msg': 'Copied service.map to %s at %s' % (target, time.strftime('%H:%M:%S')), 'target': target}
 
     def lib_refresh(self):
         """'List all parts': read the whole Libraries folder once, in the background (only when asked for)."""
@@ -3998,6 +4258,20 @@ class Session(object):
                 new, olds = set_condition_limits(raw, ti, cid, gt, lte)
                 inv = ('condlim', ti, cid, olds)
                 msg = 'Condition changed'
+            elif op == 'svc_template':
+                k, to = int(body['svc']), int(body['to'])
+                nm = Session._parse_services(raw)
+                new, olds = change_service_template(raw, k, to)
+                inv = ('svcrefs', olds)
+                msg = 'Service %s now uses template %s' % (nm[k]['name'] if k < len(nm) else k, lay['templates'][to]['name'])
+            elif op == 'svc_new':
+                new, pos = add_service(raw, int(body['src']), body.get('name', ''), body.get('group', ''), int(body.get('to', -1)))
+                inv = ('svcdel', pos)
+                msg = 'Added service %s' % str(body.get('name', '')).strip()
+            elif op == 'tab_new':
+                new, pos = add_tab(raw, ti, str(body.get('name', '')))
+                inv = ('tabdel', ti, pos)
+                msg = 'Added tab %s' % str(body.get('name', '')).strip()
             elif op == 'tab_delete':
                 tdat = tab_bytes(raw, ti, tb)
                 tname = lay['templates'][ti]['tabs'][tb]['name']
@@ -4006,7 +4280,13 @@ class Session(object):
                 msg = 'Deleted tab %s' % tname
             else:
                 raise ValueError('unknown operation')
+            if op.startswith('svc_'):
+                probs = service_problems(new)
+                if probs:
+                    raise ValueError('The result failed its own structure check, so nothing was changed: %s' % probs[0])
             self._commit(new, inv, ti)
+            if op.startswith('svc_'):
+                c.pop('svc', None)
             out = {'msg': msg, 'rev': self.rev, 'ms': int((time.time() - t0) * 1000)}
             if body.get('echo', 1):                    # the page normally shows the change itself and does not need the list back
                 out['palette'] = self.palette(ti)
@@ -4049,6 +4329,12 @@ class Session(object):
             return set_condition_limits(raw, inv[1], inv[2], None if g == -1.0 else g, None if l == -1.0 else l, False)[0]
         if kind == 'tabins':
             return insert_tab(raw, inv[1], inv[2], inv[3])
+        if kind == 'tabdel':
+            return delete_tab(raw, inv[1], inv[2])
+        if kind == 'svcrefs':
+            return set_service_refs(raw, inv[1])[0]
+        if kind == 'svcdel':
+            return delete_last_service(raw, inv[1])
         if kind == 'btnflags':
             return restore_button_flags(raw, inv[1], inv[2], inv[3])
         if kind == 'tabflag':
@@ -4070,9 +4356,11 @@ class Session(object):
                 raise ValueError('Undo failed its own structure check, so nothing was changed: %s' % probs[0])
             c['hist'].pop()
             c['raw'] = new
+            if inv[0].startswith('svc'):
+                c.pop('svc', None)
             self.rev += 1
             nt = len(layout(new)['templates'])
-            return dict({'msg': 'Undone', 'palette': self.palette(min(ti, nt - 1)), 'rev': self.rev}, **self.state())
+            return dict({'msg': 'Undone', 'palette': self.palette(min(ti, nt - 1)), 'rev': self.rev, 'svc': inv[0].startswith('svc')}, **self.state())
 
     def save(self):
         """Apply: write what the working copy holds right now into the profile's service.map. The write happens outside the
@@ -4096,6 +4384,7 @@ class Session(object):
         with self.lock:
             c = self._need()
             c['raw'] = c['saved_raw']
+            c.pop('svc', None)
             if len(c['hist']) >= c['saved_at']:
                 del c['hist'][c['saved_at']:]      # keep the undo steps that are already in the file
             else:
@@ -4144,7 +4433,7 @@ header button{font:inherit;border:2px solid #000;background:#fff;padding:3px 10p
 #stackzone{border:2px dashed #000;padding:8px;margin:6px 0;text-align:center;font-size:12px;background:#fffbe0}#stackzone.over{background:var(--y)}#props button.rm{font:inherit;font-size:11px;border:2px solid #000;background:var(--y);cursor:pointer;padding:0 8px}
 #llist .lrow.located{outline:3px solid #000;outline-offset:-3px;background:var(--y)}
 #conds{display:none;border-top:2px solid #000;margin-top:6px;padding:6px 4px;font-size:12px}#conds h3{margin:0 0 4px;font-size:13px}#conds table{border-collapse:collapse;margin:4px 0}#conds td,#conds th{border:1px solid #000;padding:2px 6px;text-align:left;font-weight:normal}
-#conds th{background:var(--y);font-weight:bold}#conds select,#conds input[type=text]{font:inherit;font-size:12px;border:1px solid #000;padding:1px 3px}#conds input.num{width:60px}#conds input.nm{width:220px}#conds button{font:inherit;font-size:12px;border:2px solid #000;background:var(--y);cursor:pointer;padding:1px 10px}
+#conds th{background:var(--y);font-weight:bold}#conds select,#conds input[type=text]{font:inherit;font-size:12px;border:1px solid #000;padding:1px 3px}#conds input.num{width:90px}#conds input.nm{width:220px}#conds button{font:inherit;font-size:12px;border:2px solid #000;background:var(--y);cursor:pointer;padding:1px 10px}
 #conds .applyrow{background:var(--y);border:2px solid #000;padding:5px 8px;margin:4px 0}#conds .hint{color:#444;margin:2px 0}#conds tr.newrow td{background:#fffbe0}
 #props{display:none;border-top:2px solid #000;margin-top:6px;padding:6px 4px;font-size:12px}
 #props h3{margin:0 0 4px;font-size:13px}#props table{border-collapse:collapse;margin:4px 0}#props td,#props th{border:1px solid #000;padding:2px 6px;text-align:left;font-weight:normal}
@@ -4183,15 +4472,24 @@ header button{font:inherit;border:2px solid #000;background:#fff;padding:3px 10p
 #lib .hd button{font:inherit;font-size:11px;padding:1px 6px;margin-left:8px;border:2px solid #000;background:#fff;cursor:pointer}
 #ctx{position:fixed;display:none;background:#fff;border:2px solid #000;z-index:9;min-width:180px}
 #ctx div{padding:5px 10px;cursor:pointer;border-bottom:1px solid #000}#ctx div:hover{background:var(--y)}#ctx .h{font-size:11px;font-weight:bold;cursor:default;background:#000;color:var(--y)}#ctx .h:hover{background:#000}
+#dlgbg{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20;display:flex;align-items:center;justify-content:center}
+#dlg{background:#fff;border:2px solid #000;width:560px;max-width:94vw;max-height:92vh;overflow:auto;padding:0 0 10px}
+#dlg h3{margin:0;padding:8px 12px;background:var(--y);border-bottom:2px solid #000;font-size:15px;overflow-wrap:anywhere}
+.dsec{padding:8px 12px 0}.dsec label{display:block;font-weight:bold;margin-bottom:3px}.dsec input{width:100%;font:inherit;border:1px solid #000;padding:3px 6px}
+.dlist{border:1px solid #000;max-height:150px;overflow:auto;margin-top:4px}.drow{padding:3px 8px;cursor:pointer;border-bottom:1px solid #ddd}.drow small{display:block;color:#555;font-size:11px}.drow.on{background:var(--y);font-weight:bold}.drow.on small{color:#000}
+.dnote{padding:8px 12px 0;font-size:12px}.derr{font-weight:bold;padding:6px 12px 0;min-height:18px}
+.dbar{padding:8px 12px 0;display:flex;gap:8px;justify-content:flex-end}.dbar button{font:inherit;border:2px solid #000;background:#fff;padding:3px 14px;cursor:pointer}.dbar .dok{background:#000;color:var(--y)}
+.rb{font:inherit;font-size:12px;border:2px solid #000;background:#fff;padding:1px 8px;cursor:pointer;margin-left:8px}
+#svcAdd{font:inherit;font-size:11px;border:2px solid #000;background:#fff;padding:0 8px;cursor:pointer}
 </style></head><body>
 <div id="boot"><div class="card"><h2>Palette editor is starting</h2><div class="st" id="bootst">Connecting...</div><div class="hint" id="boothint"></div><div class="hint" id="bootsteps" style="white-space:pre-wrap"></div>
 <div class="err" id="booterr" style="display:none"></div><div id="bootbtns" style="display:none"><button id="bootretry">Try again</button><button id="bootchoose">Choose the database folder...</button></div></div></div>
 <div id="busy"></div><div id="slowlog"></div>
-<header><b>Palette editor</b><button id="apply" disabled title="Write all changes to the profile's service.map (Ctrl+S)">Apply to file</button><button id="discard" disabled>Discard</button><button id="undo" disabled>Undo</button><button id="libbtn" title="Browse and search the Libraries folder; drag a part onto a tab">Libraries</button><span id="pend"></span><span id="stat"></span><span id="imgs"></span><span id="svc"></span></header>
+<header><b>Palette editor</b><button id="apply" disabled title="Write all changes to the profile's service.map (Ctrl+S)">Apply to file</button><button id="discard" disabled>Discard</button><button id="undo" disabled>Undo</button><button id="libbtn" title="Browse and search the Libraries folder; drag a part onto a tab">Libraries</button><button id="foldbtn" title="Open the folder of this profile's service.map in File Explorer">Open folder</button><button id="egbtn" title="Copy the saved service.map to the same place on the Egnyte drive (C:\Egnyte\ becomes Z:\), overwriting the file there">Copy to Egnyte</button><span id="pend"></span><span id="stat"></span><span id="imgs"></span><span id="svc"></span></header>
 <div id="wrap"><div id="left">
  <div class="sec" id="s1"><div class="hd"><span>1. Profile</span><small id="pcount"></small></div>
   <input id="pq" placeholder="type any part of a profile name" autocomplete="off"><div class="lst" id="plist"></div></div>
- <div class="sec" id="s2"><div class="hd"><span>2. Services</span><span class="seg" style="display:none"><button id="mSvc" class="on">Services</button><button id="mTpl">Templates</button></span><small id="scount"></small></div>
+ <div class="sec" id="s2"><div class="hd"><span>2. Services</span><span class="seg" style="display:none"><button id="mSvc" class="on">Services</button><button id="mTpl">Templates</button></span><button id="svcAdd" title="Add a service: copy the settings of an existing one, choose its name, group and template">New service...</button><small id="scount"></small></div>
   <input id="sq" placeholder="type any part of a service name" autocomplete="off"><div class="lst" id="slist"></div></div>
 </div><div id="split" title="drag to resize"></div>
 <div id="lib"><div class="hd"><span class="seg"><button id="lmParts" class="on">Libraries</button><button id="lmTpl">Templates</button></span><small id="lcount"></small></div>
@@ -4292,7 +4590,7 @@ function drawSvcList(){const q=$('sq').value.trim().toLowerCase(),el=$('slist'),
     h.onclick=()=>{collapsed[g]=!collapsed[g];drawServices()};el.appendChild(h);if(!open)return;
     groups[g].sort((a,b)=>a.name.toLowerCase().localeCompare(b.name.toLowerCase())).forEach(it=>{const r=document.createElement('div');r.className='row svc'+(it.key===curKey?' sel':'');r.dataset.key=it.key;
       r.title=it.name+(it.pal?'  ->  template: '+it.pal:'');r.innerHTML=esc(it.name)+'<small>'+(it.ti>=0?'template: '+esc(it.pal):'no template assigned')+'</small>';
-      r.onclick=()=>openService(it);el.appendChild(r)})});
+      r.onclick=()=>openService(it);r.oncontextmenu=e=>{e.preventDefault();const sv=S.find(x=>'s'+x.i===it.key);if(sv)showSvcCtx(e.clientX,e.clientY,sv)};el.appendChild(r)})});
   $('scount').textContent=rows.length+' of '+items.length;if(!rows.length)el.innerHTML='<div class="none">No service contains "'+esc($('sq').value)+'"</div>';el.scrollTop=top}
 function drawTplList(){const q=$('sq').value.trim().toLowerCase(),el=$('slist'),top=el.scrollTop;el.innerHTML='';
   if(curP<0){el.innerHTML='<div class="none">Pick a profile first</div>';$('scount').textContent='';return}
@@ -4310,7 +4608,7 @@ $('sq').oninput=drawServices;
 $('sq').onkeydown=e=>{if(e.key==='Enter'){const r=$('slist').querySelector('.row');if(r)r.click()}};
 function showPalette(ti,key,name){curKey=key;curSvc=name||'';document.querySelectorAll('#slist .row').forEach(r=>r.classList.toggle('sel',r.dataset.key===curKey));
   if(ti<0){navSeq++;pal=null;draw();$('title').textContent=name||'';const sv=S.find(s=>'s'+s.i===key);
-    $('rel').innerHTML='<b>Service:</b> '+esc(name||'')+(sv&&sv.group?' <span class="g">('+esc(sv.group)+')</span>':'')+'  &rarr;  <b>Template:</b> none assigned';return}
+    $('rel').innerHTML='<b>Service:</b> '+esc(name||'')+(sv&&sv.group?' <span class="g">('+esc(sv.group)+')</span>':'')+'  &rarr;  <b>Template:</b> none assigned';relBtns();return}
   const my=++navSeq,c=palCache.get(ti);
   if(c){pal=c;tab=0;sel.clear();draw();pollImgs()}                       // revisiting: on screen at once
   api('/api/palette?i='+ti).then(d=>{if(my!==navSeq)return;if(!d.ok){stat(d.error,true);return}
@@ -4339,7 +4637,7 @@ function localMsg0(b){const n=x=>x+1;switch(b.op){
   case 'copy':return 'Copied button '+n(b.idx)+' to another tab';case 'add':return 'Added '+(b._name||b.item);
   case 'delete_many':return 'Deleted '+b.idxs.length+' buttons';case 'move_many':return 'Moved '+b.idxs.length+' buttons';
   case 'copy_many':return 'Copied '+b.idxs.length+' buttons';case 'tab_exclude':return b.value?'Excluding tab from fill':'Including tab in fill';
-  case 'repair_ids':return 'Repairing buttons';case 'tab_delete':return 'Deleting tab';case 'item_cond':return 'Changing size restriction';case 'item_cond_many':return 'Setting size restriction on '+b.idxs.length+' button'+(b.idxs.length===1?'':'s');case 'stack_add':return 'Stacking a part on the button';case 'stack_remove':return 'Taking a part off the button';case 'cond_add':return 'Adding restriction';case 'cond_delete':return 'Deleting restriction';case 'cond_rename':return 'Renaming restriction';case 'cond_limits':return 'Changing condition';case 'tab_fix':return b.exclude===false?'Removing [E] from the tab name':'Repairing tab';case 'btn_exclude':return (b.value?'Excluding ':'Including ')+b.idxs.length+' button'+(b.idxs.length===1?'':'s')+(b.value?' from fill':' in fill');default:return b.op}}
+  case 'repair_ids':return 'Repairing buttons';case 'tab_delete':return 'Deleting tab';case 'tab_new':return 'Adding tab '+b.name;case 'item_cond':return 'Changing size restriction';case 'item_cond_many':return 'Setting size restriction on '+b.idxs.length+' button'+(b.idxs.length===1?'':'s');case 'stack_add':return 'Stacking a part on the button';case 'stack_remove':return 'Taking a part off the button';case 'cond_add':return 'Adding restriction';case 'cond_delete':return 'Deleting restriction';case 'cond_rename':return 'Renaming restriction';case 'cond_limits':return 'Changing condition';case 'tab_fix':return b.exclude===false?'Removing [E] from the tab name':'Repairing tab';case 'btn_exclude':return (b.value?'Excluding ':'Including ')+b.idxs.length+' button'+(b.idxs.length===1?'':'s')+(b.value?' from fill':' in fill');default:return b.op}}
 /* the same list changes the editor makes, applied to what is on screen */
 function applyLocal(b){const T=pal.tabs[b.tab];
   if(b.op==='move'){const x=T.buttons.splice(b.from,1)[0];T.buttons.splice(b.to,0,x)}
@@ -4358,6 +4656,7 @@ function applyLocal(b){const T=pal.tabs[b.tab];
   else if(b.op==='cond_rename'){const c=(pal.conds||[]).find(x=>x.id===b.cid);if(!c)throw new Error('cond');c.name=b.name.trim()}
   else if(b.op==='item_cond_many'){b.idxs.forEach(i=>{const x=T.buttons[i];if(b.k!=null){if(x&&x.items.length>b.k){(x.ic||(x.ic=x.items.map(()=>0)))[b.k]=b.value}}else if(x&&x.items.length===1){(x.ic||(x.ic=[]))[0]=b.value}})}
   else if(b.op==='repair_ids'){}
+  else if(b.op==='tab_new'){const nm=(b.name||'').trim();if(!nm||pal.tabs.some(t=>t.name.trim().toLowerCase()===nm.toLowerCase()))throw new Error('name');pal.tabs.push({name:nm,ex:false,buttons:[]});tab=pal.tabs.length-1}
   else if(b.op==='tab_delete'){if(pal.tabs.length<=1)throw new Error('last');pal.tabs.splice(b.tab,1);if(tab>=pal.tabs.length)tab=pal.tabs.length-1;else if(tab>b.tab)tab--}
   else if(b.op==='btn_exclude'){b.idxs.forEach(i=>{T.buttons[i].ex=!!b.value})}
   else if(b.op==='tab_exclude'){const tb=pal.tabs[b.tab];tb.ex=b.value!=null?!!b.value:!tb.ex}
@@ -4377,8 +4676,8 @@ function pumpQ(){if(sending||!opq.length)return;sending=true;const it=opq[0];let
     p=postQ('/api/op',body).then(d=>{if(!d.ok){opq.length=0;ustack.length=0;refreshUndo();return resyncHard(d.error)}
       opq.shift();setState(d);if(msgSeq===it.mid)stat(d.msg+(it.body._note?'  ['+it.body._note+']':''))})}
   else if(it.kind==='undo'){p=postQ('/api/undo',{}).then(d=>{if(!d.ok){opq.length=0;ustack.length=0;barrier=false;refreshUndo();return resyncHard(d.error)}
-      opq.shift();setState(d);if(it.server){barrier=false;ustack.length=0;refreshUndo();if(d.palette){tab=0;pal=d.palette;paintLocal()}}if(msgSeq===it.mid||it.server)stat(d.msg)})}
-  else if(it.kind==='discard'){p=postQ('/api/discard',{ti:it.ti}).then(d=>{opq.shift();if(!d.ok){stat(d.error,true);applyCounter();return}setState(d);ustack.length=0;refreshUndo();if(d.palettes)L=d.palettes;
+      opq.shift();setState(d);if(d.svc)refreshServices();if(it.server){barrier=false;ustack.length=0;refreshUndo();if(d.palette){tab=0;pal=d.palette;paintLocal()}}if(msgSeq===it.mid||it.server)stat(d.msg)})}
+  else if(it.kind==='discard'){p=postQ('/api/discard',{ti:it.ti}).then(d=>{opq.shift();if(!d.ok){stat(d.error,true);applyCounter();return}setState(d);ustack.length=0;refreshUndo();if(d.palettes)L=d.palettes;refreshServices();
       stat(d.msg);if(d.palette){pal=d.palette;paintLocal()}else{pal=null;draw();drawServices()}})}
   else if(it.kind==='apply'){opq.shift();saving=true;stat('Writing to the file...');      // the write is not waited for: editing carries on
     post('/api/apply',{}).then(d=>{if(!d.ok)stat(d.error,true);else{stat(d.msg,false,true);const sm=d.msg;setTimeout(()=>{if($('stat').textContent===sm)stat('')},3000)}}).catch(()=>stat('No reply from the editor - check the file before trusting it.',true)).finally(()=>{saving=false});
@@ -4444,9 +4743,9 @@ function renderConds(){const el=$('conds');if(!pal||!pal.conds||!pal.tabs[tab]){
      :'<div class="hint">Select one or more buttons, then choose a restriction to apply to all of them.</div>';
   h+='<table><tr><th>Name</th><th>Greater than</th><th>Up to and including</th><th></th></tr>';
   cs.forEach(c=>{h+='<tr><td><input type="text" class="nm" data-r="'+c.id+'" value="'+esc(c.name)+'"'+(c.id===0?' readonly title="This entry always exists"':'')+'></td>'
-    +'<td><input type="text" class="num" data-c="'+c.id+'" data-f="gt" value="'+(c.gt<0?'':c.gt)+'"></td><td><input type="text" class="num" data-c="'+c.id+'" data-f="lte" value="'+(c.lte<0?'':c.lte)+'"></td>'
+    +'<td><input type="text" class="num" data-c="'+c.id+'" data-f="gt" placeholder="Unrestricted" value="'+(c.gt<0?'':c.gt)+'"></td><td><input type="text" class="num" data-c="'+c.id+'" data-f="lte" placeholder="Unrestricted" value="'+(c.lte<0?'':c.lte)+'"></td>'
     +'<td>'+(c.id===0?'':'<button class="del" data-d="'+c.id+'">Delete</button>')+'</td></tr>'});
-  h+='<tr class="newrow"><td><input type="text" id="nn" placeholder="New restriction name" value="'+esc(newCond.n)+'"></td><td><input type="text" class="num" id="ng" value="'+esc(newCond.g)+'"></td><td><input type="text" class="num" id="nl" value="'+esc(newCond.l)+'"></td><td><button id="nadd">Add</button></td></tr></table>';
+  h+='<tr class="newrow"><td><input type="text" id="nn" placeholder="New restriction name" value="'+esc(newCond.n)+'"></td><td><input type="text" class="num" id="ng" placeholder="Unrestricted" value="'+esc(newCond.g)+'"></td><td><input type="text" class="num" id="nl" placeholder="Unrestricted" value="'+esc(newCond.l)+'"></td><td><button id="nadd">Add</button></td></tr></table>';
   h+='<div class="hint">A restriction applies to sizes greater than the first number and up to the second; empty means no limit. Each item of a button uses one restriction.</div>';
   el.innerHTML=h;
   const cap=el.querySelector('#capb');if(cap)cap.onclick=()=>{const ck=el.querySelector('#capk');doOp({op:'item_cond_many',ti:pal.i,tab:tab,idxs:selList(),value:+el.querySelector('#cap').value,k:ck?+ck.value:undefined,_keep:1})};
@@ -4491,7 +4790,7 @@ function deleteGroup(idxs){if(idxs.length===1)return doOp({op:'delete',ti:pal.i,
 function draw(){hideCtx();
   if(!pal){$('title').textContent=curP<0?'':'Pick a service';$('crumb').textContent='';$('rel').innerHTML='';$('tabs').innerHTML='';$('grid').innerHTML='';sel.clear();$('selinfo').textContent='';return}
   $('crumb').textContent=(P[curP]?P[curP].name:'')+'  >  '+(curSvc?curSvc+'  >  ':'')+pal.name+(pal.ms?'   (opened in '+pal.ms.total+' ms)':'');$('title').textContent=pal.name;
-  $('rel').innerHTML=relHTML();$('rel').querySelectorAll('a[data-s]').forEach(a=>{a.onclick=()=>goService(+a.dataset.s)});
+  $('rel').innerHTML=relHTML();$('rel').querySelectorAll('a[data-s]').forEach(a=>{a.onclick=()=>goService(+a.dataset.s)});relBtns();
   const tb=$('tabs');tb.innerHTML='';
   pal.tabs.forEach((t,k)=>{const b=document.createElement('button');b.textContent=tabLabel(t)+' ('+t.buttons.length+')';if(k===tab)b.className='on';
     b.onclick=()=>{if(tab!==k)clearSel();tab=k;draw()};
@@ -4539,9 +4838,67 @@ function showTabCtx(x,y,k){const c=$('ctx');c.innerHTML='';const T=pal.tabs[k],l
   add(T.ex?'Include tab in fill':'Exclude tab from fill',()=>doOp({op:'tab_exclude',ti:pal.i,tab:k,value:!T.ex}));
   if(lit&&!T.ex){add('Repair: make this a real exclusion (set the mode, remove "[E]" from the name)',()=>doOp({op:'tab_fix',ti:pal.i,tab:k}));
     add('Remove "[E]" from the name only (the tab stays included)',()=>doOp({op:'tab_fix',ti:pal.i,tab:k,exclude:false}))}
+  add('New tab...',()=>{const v=prompt('Name for the new tab (it is added after the last tab):','');if(v===null)return;const nm=v.trim();if(!nm){stat('Type a name for the new tab.',true);return}
+    if(pal.tabs.some(t=>t.name.trim().toLowerCase()===nm.toLowerCase())){stat('This template already has a tab named "'+nm+'".',true);return}
+    doOp({op:'tab_new',ti:pal.i,tab:k,name:nm})});
   if(pal.tabs.length>1)add('Delete tab'+(T.buttons.length?' ('+T.buttons.length+' button'+(T.buttons.length===1?'':'s')+')':''),()=>doOp({op:'tab_delete',ti:pal.i,tab:k}));
   c.style.left=Math.min(x,innerWidth-340)+'px';c.style.top=Math.min(y,innerHeight-100)+'px';c.style.display='block'}
 function hideCtx(){$('ctx').style.display='none'}
+/* ---------- services: change a service's template, add a service ---------- */
+function refreshServices(){return api('/api/services').then(d=>{if(!d.ok){stat(d.error,true);return}S=d.services;L=d.palettes;drawServices();
+  if(curKey[0]==='s'){const sv=S.find(s=>'s'+s.i===curKey);if(sv)showPalette(sv.ti,curKey,sv.name)}}).catch(()=>{})}
+function svcDo(b){if(barrier){stat('Undoing - one moment...',true);return Promise.resolve()}
+  ustack.length=0;refreshUndo();msgSeq++;stat('Working...');
+  return whenIdle().then(()=>post('/api/op',Object.assign({rev:rev,echo:0,ti:pal?pal.i:0,tab:0},b))).then(d=>{if(!d.ok){stat(d.error,true);return refreshServices()}
+    serverCanUndo=true;refreshUndo();return refreshServices().then(()=>{stat(d.msg,false,true);if(b.op==='svc_new'&&S.length){const nu=S.reduce((a,x)=>x.i>a.i?x:a,S[0]);goService(nu.i)}})}).catch(()=>stat('No reply from the editor.',true))}
+function modal(title,build,okText,onOk,dbl){
+  const bg=document.createElement('div');bg.id='dlgbg';const box=document.createElement('div');box.id='dlg';if(dbl)box.dataset.dbl='1';bg.appendChild(box);
+  const h=document.createElement('h3');h.textContent=title;box.appendChild(h);
+  const get=build(box);
+  const err=document.createElement('div');err.className='derr';box.appendChild(err);
+  const bar=document.createElement('div');bar.className='dbar';
+  const ok=document.createElement('button');ok.textContent=okText;ok.className='dok';
+  const cancel=document.createElement('button');cancel.textContent='Cancel';bar.appendChild(ok);bar.appendChild(cancel);box.appendChild(bar);
+  const close=()=>{document.removeEventListener('keydown',key,true);bg.remove()};
+  const key=e=>{if(e.key==='Escape'){e.stopPropagation();close()}else if(e.key==='Enter'&&e.target.dataset&&e.target.dataset.enter){e.preventDefault();ok.click()}};
+  ok.onclick=()=>{const r=onOk(get);if(r===true)close();else err.textContent=r||''};
+  cancel.onclick=close;bg.onmousedown=e=>{if(e.target===bg)close()};
+  document.addEventListener('keydown',key,true);document.body.appendChild(bg);const f=box.querySelector('input');if(f)f.focus()}
+function textField(box,label,value,ph,listId){const w=document.createElement('div');w.className='dsec';const l=document.createElement('label');l.textContent=label;w.appendChild(l);
+  const i=document.createElement('input');i.type='text';i.value=value||'';i.placeholder=ph||'';i.autocomplete='off';i.dataset.enter='1';if(listId)i.setAttribute('list',listId);w.appendChild(i);box.appendChild(w);return {get:()=>i.value.trim()}}
+function pickList(box,label,items,sel){const w=document.createElement('div');w.className='dsec';const l=document.createElement('label');l.textContent=label;w.appendChild(l);
+  const q=document.createElement('input');q.type='text';q.placeholder='type to filter the list';q.autocomplete='off';w.appendChild(q);
+  const ls=document.createElement('div');ls.className='dlist';w.appendChild(ls);box.appendChild(w);let cur=sel,shown=false;
+  const draw=()=>{const t=q.value.trim().toLowerCase(),ws=t.split(/\s+/).filter(Boolean);ls.innerHTML='';
+    items.filter(it=>!t||ws.every(x=>(it.name+' '+(it.sub||'')).toLowerCase().includes(x))).forEach(it=>{const r=document.createElement('div');r.className='drow'+(it.key===cur?' on':'');
+      r.innerHTML=esc(it.name)+(it.sub?'<small>'+esc(it.sub)+'</small>':'');r.onclick=()=>{cur=it.key;draw()};
+      r.ondblclick=()=>{cur=it.key;if(box.dataset.dbl)box.querySelector('.dok').click();else draw()};ls.appendChild(r)});
+    if(!shown){shown=true;const on=ls.querySelector('.on');if(on)ls.scrollTop=Math.max(0,on.getBoundingClientRect().top-ls.getBoundingClientRect().top+ls.scrollTop-ls.clientHeight/2)}};
+  q.oninput=draw;draw();return {get:()=>cur}}
+function tplName(ti){return ti>=0&&L[ti]?L[ti].name:'none assigned'}
+function tplItems(){return L.slice().sort((a,b)=>a.name.toLowerCase().localeCompare(b.name.toLowerCase())).map(p=>({key:p.i,name:p.name,sub:p.tabs+' tabs, '+p.buttons+' buttons, used by '+usersOf(p.i).length+' service'+(usersOf(p.i).length===1?'':'s')}))}
+function svcItems(skip){return S.filter(x=>x.i!==skip).slice().sort((a,b)=>a.name.toLowerCase().localeCompare(b.name.toLowerCase())).map(x=>({key:x.i,name:x.name,sub:(x.group||'(no group)')+'  |  template: '+tplName(x.ti)}))}
+function note(box,t){const n=document.createElement('div');n.className='dnote';n.textContent=t;box.appendChild(n)}
+function svcChangeTpl(sv){modal('Change the template of "'+sv.name+'"',box=>{note(box,'Now: '+tplName(sv.ti)+'. Only this service changes; the template itself is not edited.');return pickList(box,'Template',tplItems(),sv.ti)},'Use this template',pk=>{
+  const ti=pk.get();if(ti==null||ti<0)return 'Pick a template.';if(ti===sv.ti)return 'This service already uses that template.';svcDo({op:'svc_template',svc:sv.i,to:ti});return true},true)}
+function svcNew(base){const b=base||S.find(s=>'s'+s.i===curKey)||S[0];if(!b){stat('There are no services to copy the settings from.',true);return}
+  modal('New service',box=>{const n=textField(box,'Service name','','e.g. Chilled Water_Victaulic');
+    const gs=[...new Set(S.map(x=>x.group).filter(Boolean))].sort();const dl=document.createElement('datalist');dl.id='dgroups';dl.innerHTML=gs.map(x=>'<option value="'+esc(x)+'">').join('');box.appendChild(dl);
+    const g=textField(box,'Group (pick one or type a new one)',b.group||'','(no group)','dgroups');
+    note(box,'A new service starts as a copy of an existing one (its settings and entries), then gets the name, group and template chosen here.');
+    const src=pickList(box,'Copy the settings from service',svcItems(-1),b.i);
+    const tp=pickList(box,'Template',[{key:-1,name:'Same template as the service copied',sub:''}].concat(tplItems()),-1);return {n:n,g:g,src:src,tp:tp}},'Add service',v=>{
+    const name=v.n.get();if(!name)return 'Type a name for the new service.';
+    if(S.some(x=>x.name.trim().toLowerCase()===name.toLowerCase()))return 'There is already a service named "'+name+'".';
+    const src=v.src.get();if(src==null||src<0)return 'Pick the service to copy the settings from.';
+    svcDo({op:'svc_new',src:src,name:name,group:v.g.get(),to:v.tp.get()});return true})}
+function showSvcCtx(x,y,sv){const c=$('ctx');c.innerHTML='';
+  const add=(t,f,h)=>{const d=document.createElement('div');d.textContent=t;if(h)d.className='h';else d.onclick=()=>{hideCtx();f()};c.appendChild(d)};
+  add('Service: '+sv.name,null,true);add('Change template...',()=>svcChangeTpl(sv));add('New service based on this one...',()=>svcNew(sv));
+  c.style.left=Math.min(x,innerWidth-340)+'px';c.style.top=Math.min(y,innerHeight-130)+'px';c.style.display='block'}
+function relBtns(){if(curKey[0]!=='s')return;const sv=S.find(s=>'s'+s.i===curKey);if(!sv)return;const r=$('rel');
+  [['Change template...',()=>svcChangeTpl(sv)]].forEach(a=>{const b=document.createElement('button');b.className='rb';b.textContent=a[0];b.onclick=a[1];r.appendChild(b)})}
+$('svcAdd').onclick=()=>{if(curP<0){stat('Pick a profile first.',true);return}svcNew(null)};
 document.addEventListener('click',hideCtx);
 /* ---------- Libraries fly-out: browse the folder tree or search, then drag a part onto a tab ---------- */
 let libDrag=null,libOpen=false,libPollOn=false,lmode='parts',xdrag=null,xView=null,lgen=0;const xCache=new Map();
@@ -4597,6 +4954,10 @@ function doExt(b){if(!pal||barrier)return Promise.resolve();ustack.length=0;refr
 function toggleLib(){libOpen=!libOpen;$('lib').style.display=libOpen?'flex':'none';$('libbtn').className=libOpen?'on':'';try{localStorage.setItem('fablib',libOpen?'1':'0')}catch(e){}
   if(libOpen&&!$('llist').children.length)(lmode==='tpl'?xList:libShowTree)()}
 $('libbtn').onclick=toggleLib;
+$('egbtn').onclick=()=>{if(curP<0){stat('Pick a profile first.',true);return}
+  if(!confirm('Copy the saved service.map to the same place on the Egnyte drive (Z:), overwriting the file there?'+(dirty?'\n\nYou have unsaved changes. Only what is already saved in the file is copied; use Apply to file first to include them.':'')))return;
+  api('/api/egnytecopy').then(d=>{if(!d.ok){stat(d.error,true);return}stat(d.msg,false,true)}).catch(()=>stat('No reply from the editor.',true))};
+$('foldbtn').onclick=()=>{if(curP<0){stat('Pick a profile first.',true);return}api('/api/openfolder').then(d=>{if(!d.ok){stat(d.error,true);return}stat(d.msg,false,true)}).catch(()=>stat('No reply from the editor.',true))};
 function libRow(it,showFolder){const r=document.createElement('div');r.className='lrow';r.draggable=true;r.title=it.rel;r._it=it;
   const im=document.createElement('div');im.className='lim';if(it.img>=0){const i=document.createElement('img');loadImg(i,it.img,im);im.appendChild(i)}r.appendChild(im);
   const tx=document.createElement('div');tx.className='ltx';
@@ -4643,8 +5004,8 @@ function libSearch(){const q=$('lq').value.trim(),el=$('llist');if(!q){libShowTr
     el.innerHTML='';libNote(d);
     (d.folders||[]).forEach(f=>{const r=document.createElement('div');r.className='lfold';r.title=f.where;r.innerHTML='[+] '+esc(f.name)+'<small style="display:block;font-weight:normal;font-size:10px">'+esc(f.where)+'</small>';r.onclick=()=>libShowFolder(f.rel);el.appendChild(r)});
     d.results.forEach(it=>el.appendChild(libRow(it,true)));
-    if(!d.folders.length&&!d.results.length)el.innerHTML='<div class="none">Nothing named "'+esc(q)+'" '+(d.complete?'in the Libraries.':'in the folder names or in the folders you have opened.')+'</div>';
-    if(!d.complete&&!d.listing){const n=document.createElement('div');n.className='none';n.textContent='Part names are only searched in folders you have opened.';el.appendChild(n)}
+    if(!d.folders.length&&!d.results.length)el.innerHTML='<div class="none">Nothing named "'+esc(q)+'" '+(d.complete?'in the Libraries.':(d.listing?'found yet. Listing every Libraries folder now ('+d.listing.done.toLocaleString()+' of '+d.listing.total.toLocaleString()+' folders so far); results appear as it goes.':'in the folder names or in the folders you have opened.'))+'</div>';
+    if(!d.complete){const n=document.createElement('div');n.className='none';n.textContent=d.listing?'Still listing every Libraries folder ('+d.listing.done.toLocaleString()+' of '+d.listing.total.toLocaleString()+'); more results may appear.':'Part names are only searched in folders you have opened.';el.appendChild(n)}
     libResolveUsed();again()})}
 function gridTiles(){return [...document.querySelectorAll('#grid .tile')]}
 /* where would a dropped part land? in front of the first button the pointer is before; past the last one = the end (null) */
@@ -4765,6 +5126,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(200, dict(ok=True, **s.lib_folders(q.get('p', [''])[0])))
             if p == '/api/lib/children':
                 return self._send(200, dict(ok=True, **s.lib_children(q.get('p', [''])[0])))
+            if p == '/api/egnytecopy':
+                return self._send(200, dict(ok=True, **s.copy_to_egnyte()))
+            if p == '/api/openfolder':
+                return self._send(200, dict(ok=True, **s.open_folder()))
             if p == '/api/lib/refresh':
                 return self._send(200, dict(ok=True, **s.lib_refresh()))
             if p == '/api/lib/used':

@@ -1,3 +1,4 @@
+# DRAFT. Items marked [CONFIRM] need a test before field use.
 from itertools import compress
 from System.Collections.Generic import List
 from Autodesk.Revit.DB import Transaction
@@ -25,6 +26,13 @@ uidoc = __revit__.ActiveUIDocument
 app = doc.Application
 RevitVersion = app.VersionNumber
 RevitINT = float(RevitVersion)
+
+def get_id_value(eid):
+    # Revit 2024+ uses Value (64-bit); IntegerValue was removed in 2026.
+    try:
+        return eid.Value
+    except AttributeError:
+        return eid.IntegerValue
 
 class CustomISelectionFilter(ISelectionFilter):
     def __init__(self, categories, hanger_type=None):
@@ -481,10 +489,7 @@ def renumber_by_proximity(selected_part, parts_to_renumber, prefix, start_num, f
             if not identical_elements:
                 identical_elements = [part]
 
-            if RevitINT > 2025:
-                key = tuple(element.Id.Value for element in identical_elements)
-            else:
-                key = tuple(element.Id.IntegerValue for element in identical_elements)
+            key = tuple(get_id_value(element.Id) for element in identical_elements)
 
             if key in unique_elements:
                 num_to_assign = unique_elements[key]
@@ -547,10 +552,7 @@ try:
                 if not identical_elements:
                     identical_elements = [e]
 
-                if RevitINT > 2025:
-                    key = tuple(element.Id.Value for element in identical_elements)
-                else:
-                    key = tuple(element.Id.IntegerValue for element in identical_elements)
+                key = tuple(get_id_value(element.Id) for element in identical_elements)
                 
                 if key in unique_elements:
                     num_to_assign = unique_elements[key]

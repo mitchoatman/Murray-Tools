@@ -4,9 +4,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Deck Sleeve Schedules</title>
-<meta name="murray-topic-id" content="DeckSleeveSchedule">
-<meta name="murray-content-hash" content="ddd5c49ad2e74ca9">
+<title>Create Carrier Views</title>
+<meta name="murray-topic-id" content="CarrierViews">
+<meta name="murray-content-hash" content="1d7f0473599d41fa">
 <style>
 *{box-sizing:border-box}
 html,body{height:100%}
@@ -73,7 +73,7 @@ footer{max-width:900px;margin:48px 0 0;padding:12px 0 28px;font-size:12px;border
 </style>
 </head>
 <body>
-<header class="band"><div class="band-inner"><img class="band-logo" src="../../murray_logo.png" alt="Murray Company"><div><small><a href="../../help.html">Murray Help</a></small><h1>Deck Sleeve Schedules</h1></div></div></header>
+<header class="band"><div class="band-inner"><img class="band-logo" src="../../murray_logo.png" alt="Murray Company"><div><small><a href="../../help.html">Murray Help</a></small><h1>Create Carrier Views</h1></div></div></header>
 <div class="layout">
 <nav class="side" aria-label="Help topics">
 <input id="topic-filter" type="search" placeholder="Filter topics" aria-label="Filter topics">
@@ -83,21 +83,24 @@ footer{max-width:900px;margin:48px 0 0;padding:12px 0 28px;font-size:12px;border
 <li><a href="../BulkBOM/help.html">Bulk BOM</a></li>
 <li><a href="../ChangeRodSize/help.html">Change Rod Size</a></li>
 <li><a href="../ChromeShortcuts/help.html">Chrome Shortcuts</a></li>
+<li><a href="../CompareExports/help.html">Compare Hanger CSV Exports</a></li>
 <li><a href="../ControlPoint/help.html">Control Point</a></li>
-<li><a href="../CarrierViews/help.html">Create Carrier Views</a></li>
-<li><a href="../DeckSleeveSchedule/help.html" aria-current="page">Deck Sleeve Schedules</a></li>
+<li><a href="../CarrierViews/help.html" aria-current="page">Create Carrier Views</a></li>
+<li><a href="../DeckSleeveSchedule/help.html">Deck Sleeve Schedules</a></li>
+<li><a href="../MCPointloadDuct/help.html">Duct Pointload</a></li>
 <li><a href="../FabricationHangersInRevit/help.html">Fabrication Hangers in Revit</a></li>
 <li><a href="../FabricationPartBOMExcel/help.html">Fabrication Part BOM (Excel)</a></li>
 <li><a href="../FamilyNavigator/help.html">Family Navigator Pane</a></li>
-<li><a href="../FixtureCenterline/help.html">Fixture CL</a></li>
+<li><a href="../FixtureCL/help.html">Fixture CL</a></li>
+<li><a href="../QCHGR/help.html">Hanger QC</a></li>
 <li><a href="../HideIsolate/help.html">Hide / Isolate Service</a></li>
 <li><a href="../ImportControlPoint/help.html">Import Control Points</a></li>
 <li><a href="../Leveler/help.html">Leveler</a></li>
 <li><a href="../MakeSchedule/help.html">Make Schedule</a></li>
 <li><a href="../ManualPoint/help.html">Manual Point</a></li>
-<li><a href="../MCPointloadDuct/help.html">MC Pointload (Duct)</a></li>
 <li><a href="../MCPointloadPipe/help.html">MC Pointload (Pipe)</a></li>
 <li><a href="../MoveControlPoint/help.html">Move Control Point</a></li>
+<li><a href="../Corrupt Model/help.html">Opening a Corrupt Model</a></li>
 <li><a href="../PipeLabels/help.html">Pipe Labels</a></li>
 <li><a href="../PipeRiser/help.html">Pipe Riser</a></li>
 <li><a href="../PointLayoutMC/help.html">Point Layout (MC)</a></li>
@@ -116,81 +119,116 @@ footer{max-width:900px;margin:48px 0 0;padding:12px 0 28px;font-size:12px;border
 <li><a href="../WallTrimbleRevit/help.html">Wall Trimble Revit</a></li>
 </ul><p class="none" id="no-topics">No matching topics.</p></nav>
 <main class="content">
-<div class="page"><p><strong>Why and when do we create the deck sleeve schedule?</strong></p>
-<p><strong>Why</strong> - Creates the <strong>DECK SLEEVE SCHEDULE</strong> for you, with the columns, sorting, and filters already set, so you do not build the schedule by hand on every project.</p>
-<p><strong>When</strong> - As requested, after the Round Floor Sleeve families are placed and numbered, and before the schedule is placed on a sheet.</p>
-<p><strong>No window opens for this tool.</strong> Click the button and the schedule is created or updated, then opened.</p>
-<h2><strong>1. Check the sleeves:</strong></h2>
+<div class="page"><p>Builds a Floor Plan, an Elevation View, and a 3D Isometric View around the carrier and runs you select, names them from the text you type, and can place them on a sheet. It replaces creating each section and 3D view by hand.</p>
+<p>The window stays open while you work, so you can keep selecting and moving around in Revit.</p>
+<figure><img src="images/img-01.png" alt="The three views on a sheet"></figure>
+<hr>
+<h2>The views you get</h2>
+<p>Each view is named from the text you type:</p>
 <ul><li>
-The sleeves should be in the project before you run the tool. The schedule is built from Pipe Accessories.
+<strong>Your name - Floor Plan</strong> at 1/2" = 1'-0".
 </li><li>
-Each sleeve should have a value in <code>TS_Point_Number</code>. It becomes the ITEM NO column.
+<strong>Your name - Elevation View</strong> at 1/2" = 1'-0".
 </li><li>
-The tool filters the schedule to the Round Floor Sleeve family. This only works if at least one Round Floor Sleeve is already in the project.
+<strong>Your name - 3D Isometric View</strong> at 1-1/2" = 1'-0".
 </li></ul>
 <hr>
-<h2><strong>2. Click the Deck Sleeve Schedules button:</strong></h2>
-<ul><li>
-Click the <strong>Deck Sleeve Schedules</strong> button on the Murray Ribbon. [CONFIRM: ribbon tab and panel and button name]
+<h2>Before you start</h2>
+<ol><li>
+Open a <strong>plan view</strong>. The tool uses the bottom of the plan as the front.
 </li><li>
-You can run it from any view.
+Have your view name ready, for example L1-A1-WV_WTR-01.
+</li><li>
+If you want a new sheet, have the title block, sheet number, and sheet name ready.
+</li></ol>
+<hr>
+<h2>Quick start</h2>
+<ol><li>
+Select the fabrication parts and/or family instances you want shown.
+</li><li>
+Click <strong>Create Carrier Views</strong>.
+</li><li>
+Type the view name.
+</li><li>
+Choose a sheet option.
+</li><li>
+Click <strong>Create</strong>.
+</li><li>
+Choose the face for the Elevation View, then click <strong>Use this face</strong>.
+</li><li>
+Check the result line and the views.
+</li></ol>
+<hr>
+<h2>1. Select the elements</h2>
+<p>Select the carrier, the pipe runs on it, hangers, and anything else you want in the views. You can select fabrication parts and family instances. Other element types are ignored.</p>
+<p>Include at least one straight pipe run if you can. The views line up to the longest straight pipe in your selection. If you select no straight pipe, the tool uses the longest straight pipe in the same STRATUS Assembly. If it finds none, the views follow the plan orientation.</p>
+<figure><img src="images/img-02.png" alt="A carrier and runs selected in a plan view"></figure>
+<hr>
+<h2>2. Name the views</h2>
+<p>Type the view name. Do not type "Floor Plan" or "Elevation View", because the tool adds the view type.</p>
+<ul><li>
+The name cannot be empty.
+</li><li>
+These characters are not allowed: \ : { } [ ] | ; &lt; &gt; ? ` ~
+</li><li>
+If the name is already used, the tool adds (2), (3), and so on.
+</li><li>
+If you change your selection after the window is open, click <strong>Update selection info</strong>.
+</li></ul>
+<figure><img src="images/img-03.png" alt="The Create Carrier Views window"></figure>
+<hr>
+<h2>3. Choose a sheet option</h2>
+<ul><li>
+<strong>Do not place on a sheet:</strong> creates the three views only.
+</li><li>
+<strong>Place on an existing sheet:</strong> pick a sheet from the list.
+</li><li>
+<strong>Create a new sheet:</strong> pick a title block, then enter a sheet number and sheet name. The sheet number must not already exist.
+</li></ul>
+<p>Click <strong>Create</strong>. The window hides while Revit works. Do not click in Revit until the next window appears.</p>
+<hr>
+<h2>4. Choose the face for the Elevation View</h2>
+<p>A <strong>Choose the face</strong> window shows four previews: <strong>Front</strong>, <strong>Back</strong>, <strong>Right end</strong>, and <strong>Left end</strong>.</p>
+<ul><li>
+Select the side that shows the face of the carrier and its runs.
+</li><li>
+Click <strong>Use this face</strong> to continue.
+</li><li>
+Click <strong>Cancel</strong> to stop. Nothing is created.
+</li></ul>
+<p>The previews are temporary and do not change your model.</p>
+<figure><img src="images/img-04.png" alt="The Choose the face window"></figure>
+<hr>
+<h2>5. Check the result</h2>
+<p>The window shows one line, for example: Created 3 views for L1-A1-WV_WTR-01. Elevation face: Front.</p>
+<p>If you chose a sheet, the views are placed and the sheet opens. The Floor Plan is above the Elevation View on the left, and the 3D Isometric View is on the right. Click <strong>Close</strong> when you are done, or change the selection and run it again.</p>
+<hr>
+<h2>What the tool sets for you</h2>
+<ul><li>
+<strong>Hides what you did not select.</strong> If your selection has a STRATUS Assembly value, other fabrication parts and model families outside that assembly are hidden in the new views. Your selected elements always stay.
+</li><li>
+<strong>Hides clutter.</strong> Scope boxes, section lines, section heads, and Revit links are hidden in every new view.
+</li><li>
+<strong>Sets the details.</strong> The detail level is Fine, the view scales are set, and the Title on Sheet text is set from your name.
 </li></ul>
 <hr>
-<h2><strong>3. Check the schedule:</strong></h2>
-<p>The tool then does one of two things.</p>
-<p><strong>If there is no DECK SLEEVE SCHEDULE yet</strong>, it creates one and opens it:</p>
+<h2>Notes</h2>
 <ul><li>
-<strong>Name:</strong> DECK SLEEVE SCHEDULE
+Each run creates a new set of three views. Delete old sets you no longer need.
 </li><li>
-<strong>Category:</strong> Pipe Accessories
+If no STRATUS Assembly value is found, the views are still created but nothing is hidden by assembly.
 </li><li>
-<strong>Columns:</strong>
-<ul><li>
-<strong>ITEM NO</strong> from <code>TS_Point_Number</code>
+If the views are larger than the sheet area, a warning appears. Change the view scales or crop, then move the viewports on the sheet.
 </li><li>
-<strong>SIZE</strong> from <code>Diameter</code>
+If the wrong side shows in the Elevation View, run the tool again and pick a different face.
 </li><li>
-<strong>LENGTH</strong> from <code>Length</code>
+If the sheet step fails, the three views are still in the Project Browser. Drag them onto a sheet yourself.
 </li><li>
-<strong>NAME</strong> from Family
-</li></ul>
+This tool is a draft and has not been tested on a live model. Try it in a test project first.
 </li><li>
-<strong>Sorting:</strong> by ITEM NO, ascending.
-</li><li>
-<strong>Filter (Revit 2022 and newer):</strong> it shows only the Round Floor Sleeve type, found from the first Round Floor Sleeve in the project.
-</li><li>
-<strong>Filter by Sheet (Revit 2023 and newer):</strong> turned on, so the schedule lists only the sleeves in views on the sheet where it is placed.
-</li></ul>
-<p><strong>If a DECK SLEEVE SCHEDULE already exists</strong>, it updates it and opens it:</p>
-<ul><li>
-The sorting by ITEM NO and, in Revit 2023 and newer, Filter by Sheet are set again.
-</li><li>
-Columns, headings, and the filter are not changed. The tool does not add anything that is missing.
-</li></ul>
-<p>The tool does not show a confirmation message. The schedule opens as the active view.</p>
-<hr>
-<h2><strong>4. Place the schedule on a sheet:</strong></h2>
-<ul><li>
-The tool does not place the schedule on a sheet.
-</li><li>
-In the Project Browser, drag <strong>DECK SLEEVE SCHEDULE</strong> onto the sheet.
-</li><li>
-Check the schedule on the sheet. With Filter by Sheet on, it should list only the sleeves in the views on that sheet.
-</li></ul>
-<p><strong>ONE THING TO NOTE: IF THE SCHEDULE ALREADY EXISTS, THE TOOL DOES NOT FIX ITS COLUMNS OR FILTER.</strong></p>
-<p><strong>TO REBUILD IT FROM SCRATCH, DELETE THE OLD DECK SLEEVE SCHEDULE AND RUN THE TOOL AGAIN.</strong></p>
-<hr>
-<h2><strong>What the tool does for you:</strong></h2>
-<ul><li>
-<strong>Builds the schedule.</strong> Fields, column headings, and sort order are set for you.
-</li><li>
-<strong>Finds the sleeve type.</strong> It looks up the Round Floor Sleeve type for the filter.
-</li><li>
-<strong>Reuses the schedule.</strong> If one exists, it re-applies the sort and the sheet filter and opens it.
-</li><li>
-<strong>Opens it.</strong> The schedule becomes the active view.
+Check every view and the sheet before anything is issued. Your PM or PE must review them first.
 </li></ul></div>
-<footer>Last built 2026-11-02. </footer>
+<footer>Last built 2026-12-09. </footer>
 </main>
 </div>
 <div class="lightbox" id="lb" role="dialog" aria-label="Enlarged image"><img alt=""></div>

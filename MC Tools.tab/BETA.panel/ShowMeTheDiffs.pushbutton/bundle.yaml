@@ -1,0 +1,14 @@
+
+#highlight: new
+
+# bundle title
+title:
+  "ShowMeTheDiffs"
+
+# bundle tooltip
+tooltip: |-
+  Will compare (2) selected fabrication parts for differences.
+
+
+# bundle author
+author: Mitchell Oatman

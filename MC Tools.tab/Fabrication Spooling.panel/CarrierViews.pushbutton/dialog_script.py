@@ -47,6 +47,13 @@ clr.AddReference("WindowsBase")
 from System import Uri
 from System.Windows import Visibility
 from System.Windows.Media.Imaging import BitmapImage, BitmapCacheOption
+from System.Windows import Thickness, Point
+from System.Windows.Controls import Canvas as WpfCanvas
+from System.Windows.Media import SolidColorBrush, Brushes, Color as WpfColor, PointCollection
+from System.Windows.Shapes import Rectangle as WpfRect, Line as WpfLine, Polygon as WpfPolygon, Ellipse as WpfEllipse
+clr.AddReference("System.Drawing")
+from System.Drawing import Bitmap, Graphics, GraphicsUnit, Rectangle as DrawRect
+from System.Drawing.Imaging import ColorMatrix, ImageAttributes, ImageFormat
 
 _uiapp = None
 doc = None
@@ -62,7 +69,7 @@ def refresh_context():
     doc = uidoc.Document
     active_view = doc.ActiveView
 
-SCRIPT_VERSION = "v4.2 (2026-10-20)"
+SCRIPT_VERSION = "v5.4 (2026-10-20)"
 
 # ---------------- Settings (feet unless noted) ----------------
 PAD_X = 1.0
@@ -98,13 +105,42 @@ VIEW_SCALES = {"top": 24, "front": 24, "iso": 8}
 # True = after Create, show a preview of each side of the selection and let the user
 # choose the face for the Elevation View. False = use the default (front) side.
 CHOOSE_FACE_PREVIEW = True
-PREVIEW_PIXELS = 600
+PREVIEW_PIXELS = 800
+
+# Visual style of the face previews, as Revit's own Visual Style names:
+# "HLR" (Hidden Line), "Wireframe", "Shaded", "ShadedEdges" (Shaded with Edges),
+# "Consistent" (Consistent Colors), "Realistic".
+PREVIEW_STYLE = "HLR"
+# True = also turn a dark-background export into dark lines on white. False = show the
+# preview exactly as Revit draws it (a black Revit background gives a black preview).
+PREVIEW_RECOLOR = False
 
 # False = views are placed and fitted on the sheet automatically (Floor Plan over
 # Elevation on the left, 3D Isometric on the right).
 # True  = after Create, go to the sheet and let the user click where each view goes
 # (Revit's own placement with a live preview).
 PLACE_INTERACTIVE = False
+
+# Put all three new views in your Spooling group of the Project Browser.
+# Your browser organization is driven by view template values, so each new view gets the
+# "Spooling" template when one fits its view type. Your existing template is applied as it is
+# and is never edited. For each new view the script uses, in order:
+#   1. the template named SPOOLING_TEMPLATE_NAME, if it fits that view type
+#   2. another template starting with SPOOLING_NAME_PREFIX and containing "Spooling" that fits
+#   3. if no Spooling template fits that view type (usually sections and 3D views), the
+#      Project Browser grouping values the Spooling template sets (your custom view
+#      parameters and Discipline) are copied onto the view, so it lands in the same group.
+#      Set CREATE_TEMPLATES_FOR_OTHER_TYPES = True to create a new template for that
+#      view type instead.
+USE_SPOOLING_TEMPLATE = True
+SPOOLING_TEMPLATE_NAME = "!MC_DETL_PL Spooling"
+SPOOLING_NAME_PREFIX = "!MC_"
+CREATE_TEMPLATES_FOR_OTHER_TYPES = False
+
+# The Floor Plan is a copy of the plan view the selection is on, cropped to the selection.
+# False = copy the model only (no tags, dimensions or text from the source plan).
+# True  = also copy the source plan's tags, dimensions and text.
+PLAN_COPY_WITH_DETAILING = False
 
 # Hide fabrication parts whose assembly does not match the selected fabrication parts.
 # Selected elements are always kept.
@@ -480,6 +516,26 @@ def hide_unwanted_categories(view):
             pass
 
 
+def hide_unwanted_elements(view):
+    """Backup for hide_unwanted_categories: if a category could not be hidden (for example a
+    view template locks it), hide the individual elements still showing in the view, such as
+    the section lines and bubbles of the new Elevation View."""
+    ids = []
+    for name in HIDE_CATEGORIES:
+        try:
+            bic = getattr(DB.BuiltInCategory, name)
+            col = DB.FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType()
+            for e in col:
+                try:
+                    if e.CanBeHidden(view):
+                        ids.append(e.Id)
+                except:
+                    continue
+        except:
+            continue
+    return hide_ids(view, ids)
+
+
 def set_scale(view, key):
     denom = VIEW_SCALES.get(key)
     if denom:
@@ -635,6 +691,7 @@ class ViewsForm(forms.WPFWindow):
         else:
             self.front_note.Text = ("After you click Create, you will see a preview of each side of the "
                                     "selection. Pick the face of the carrier for the Elevation View. "
+                                    "The Floor Plan is a copy of the plan you start from, cropped to the selection. "
                                     "The views are then placed and fitted on the sheet automatically.")
 
     # ----- UI helpers -----
@@ -900,45 +957,55 @@ def place_on_sheet(sheet, top, front, iso):
 
 # ---------------- Main work ----------------
 # ---------------- Face preview ----------------
+def card_xml(i, row, col):
+    return """
+      <Border x:Name="card{i}" Grid.Row="{row}" Grid.Column="{col}" Margin="6"
+              BorderBrush="Black" BorderThickness="1" Background="White">
+        <RadioButton x:Name="rb{i}" GroupName="face" Background="White"
+                     Checked="on_check" MouseDoubleClick="on_double">
+          <RadioButton.Template>
+            <ControlTemplate TargetType="RadioButton">
+              <ContentPresenter/>
+            </ControlTemplate>
+          </RadioButton.Template>
+          <Grid Background="White" Width="430" Height="210">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="76"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Canvas x:Name="mini{i}" Grid.Column="0" Width="64" Height="64" Background="White"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Image x:Name="img{i}" Grid.Column="1" Width="344" Height="198" Stretch="Uniform"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Grid>
+        </RadioButton>
+      </Border>""".format(i=i, row=row, col=col)
+
+
 FACE_XAML = """
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Choose the face" Width="780" SizeToContent="Height"
+        Title="Choose the face" Width="940" SizeToContent="Height"
         WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
         FontFamily="Arial" FontSize="13" Background="White" Foreground="Black">
   <StackPanel Margin="18">
     <TextBlock Text="Choose the face for the Elevation View" FontWeight="Bold" FontSize="15"/>
-    <TextBlock TextWrapping="Wrap" FontSize="11" Margin="0,4,0,0"
-               Text="Pick the side that shows the face of the carrier and its runs, then click Use this face."/>
-    <Border Height="3" Background="#FFE716" Margin="0,10,0,10"/>
-    <UniformGrid Columns="2">
-      <RadioButton x:Name="rb0" GroupName="face" Margin="4">
-        <StackPanel>
-          <Image x:Name="img0" Height="190" Stretch="Uniform"/>
-          <TextBlock x:Name="lbl0" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,4,0,0"/>
-        </StackPanel>
-      </RadioButton>
-      <RadioButton x:Name="rb1" GroupName="face" Margin="4">
-        <StackPanel>
-          <Image x:Name="img1" Height="190" Stretch="Uniform"/>
-          <TextBlock x:Name="lbl1" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,4,0,0"/>
-        </StackPanel>
-      </RadioButton>
-      <RadioButton x:Name="rb2" GroupName="face" Margin="4">
-        <StackPanel>
-          <Image x:Name="img2" Height="190" Stretch="Uniform"/>
-          <TextBlock x:Name="lbl2" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,4,0,0"/>
-        </StackPanel>
-      </RadioButton>
-      <RadioButton x:Name="rb3" GroupName="face" Margin="4">
-        <StackPanel>
-          <Image x:Name="img3" Height="190" Stretch="Uniform"/>
-          <TextBlock x:Name="lbl3" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,4,0,0"/>
-        </StackPanel>
-      </RadioButton>
-    </UniformGrid>
+    <TextBlock FontSize="11" Margin="0,4,0,0"
+               Text="Click the view that shows the face of the carrier. Double-click to continue."/>
+    <Border Height="3" Background="#FFE716" Margin="0,10,0,6"/>
+    <Grid HorizontalAlignment="Center">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+""" + card_xml(0, 0, 0) + card_xml(1, 0, 1) + card_xml(2, 1, 0) + card_xml(3, 1, 1) + """
+    </Grid>
     <TextBlock x:Name="note" TextWrapping="Wrap" FontSize="11" Margin="0,8,0,0"/>
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
       <Button Content="Cancel" Width="90" Height="28" Margin="0,0,8,0"
               Background="White" BorderBrush="Black" IsCancel="True" Click="on_cancel"/>
       <Button Content="Use this face" Width="120" Height="28" FontWeight="Bold"
@@ -948,14 +1015,19 @@ FACE_XAML = """
 </Window>
 """
 
+YELLOW_BRUSH = SolidColorBrush(WpfColor.FromRgb(255, 231, 22))
+
 
 class FaceWindow(forms.WPFWindow):
-    def __init__(self, labels, paths):
+    """Four clickable views. No text on the cards: each card has the drawing plus a
+    small plan symbol (viewer dot and arrow toward the selection) showing the side."""
+
+    def __init__(self, dirs, paths):
         forms.WPFWindow.__init__(self, FACE_XAML, literal_string=True)
         self.index = None
         missing = False
         for i in range(4):
-            getattr(self, "lbl{0}".format(i)).Text = labels[i]
+            self._draw_mini(getattr(self, "mini{0}".format(i)), dirs[i])
             path = paths[i]
             if not path:
                 missing = True
@@ -970,8 +1042,71 @@ class FaceWindow(forms.WPFWindow):
             except:
                 missing = True
         if missing:
-            self.note.Text = "A preview could not be drawn for one or more sides. You can still choose by name."
+            self.note.Text = ("A drawing could not be made for one or more sides. "
+                              "Use the small symbol: the dot is where you stand, the arrow points at the selection.")
         self.rb0.IsChecked = True
+        self._update_cards()
+
+    def _draw_mini(self, canvas, d):
+        """Plan symbol: yellow box = selection, dot = where you stand, arrow = where you look."""
+        try:
+            dx, dy = d
+            cx, cy = 32.0, 32.0
+            box = WpfRect()
+            box.Width = 22
+            box.Height = 14
+            box.Fill = YELLOW_BRUSH
+            box.Stroke = Brushes.Black
+            box.StrokeThickness = 1.5
+            canvas.Children.Add(box)
+            WpfCanvas_SetLeft(box, cx - 11)
+            WpfCanvas_SetTop(box, cy - 7)
+
+            sx, sy = cx + 26 * dx, cy + 26 * dy           # viewer
+            tx, ty = cx + 14 * dx, cy + 14 * dy           # arrow tip, just outside the box
+            line = WpfLine()
+            line.X1, line.Y1, line.X2, line.Y2 = sx, sy, tx, ty
+            line.Stroke = Brushes.Black
+            line.StrokeThickness = 2.5
+            canvas.Children.Add(line)
+
+            ux, uy = -dx, -dy                              # direction the viewer looks
+            px, py = -uy, ux
+            bx, by = tx - ux * 8, ty - uy * 8
+            head = WpfPolygon()
+            head.Fill = Brushes.Black
+            pts = PointCollection()
+            pts.Add(Point(tx, ty))
+            pts.Add(Point(bx + px * 4.5, by + py * 4.5))
+            pts.Add(Point(bx - px * 4.5, by - py * 4.5))
+            head.Points = pts
+            canvas.Children.Add(head)
+
+            dot = WpfEllipse()
+            dot.Width = 9
+            dot.Height = 9
+            dot.Fill = Brushes.Black
+            canvas.Children.Add(dot)
+            WpfCanvas_SetLeft(dot, sx - 4.5)
+            WpfCanvas_SetTop(dot, sy - 4.5)
+        except:
+            pass
+
+    def _update_cards(self):
+        for i in range(4):
+            try:
+                card = getattr(self, "card{0}".format(i))
+                selected = bool(getattr(self, "rb{0}".format(i)).IsChecked)
+                card.BorderBrush = YELLOW_BRUSH if selected else Brushes.Black
+                card.BorderThickness = Thickness(5 if selected else 1)
+            except:
+                pass
+
+    def on_check(self, sender, args):
+        self._update_cards()
+
+    def on_double(self, sender, args):
+        self.on_ok(sender, args)
 
     def on_cancel(self, sender, args):
         self.index = None
@@ -983,6 +1118,113 @@ class FaceWindow(forms.WPFWindow):
                 self.index = i
                 break
         self.Close()
+
+
+def WpfCanvas_SetLeft(element, value):
+    WpfCanvas.SetLeft(element, value)
+
+
+def WpfCanvas_SetTop(element, value):
+    WpfCanvas.SetTop(element, value)
+
+
+PREVIEW_STYLES = {
+    "hlr": "HLR",
+    "wireframe": "Wireframe",
+    "shaded": "Shading",
+    "shadededges": "ShadingWithEdges",
+    "consistent": "FlatColors",
+    "realistic": "Realistic",
+}
+
+
+def set_preview_style(view):
+    """Apply PREVIEW_STYLE to a temporary preview view. A default view template on the
+    section type would lock the visual style (and add colored filters), so it is removed
+    from the preview view first."""
+    try:
+        view.ViewTemplateId = DB.ElementId.InvalidElementId
+    except:
+        pass
+    try:
+        name = PREVIEW_STYLES.get(str(PREVIEW_STYLE).strip().lower().replace(" ", ""), "HLR")
+        view.DisplayStyle = getattr(DB.DisplayStyle, name)
+    except:
+        pass
+
+
+def trim_preview(path):
+    """The export is a white page with the drawing area inside it. Crop away the white
+    margin so the drawing fills its card. Only trims when the drawing area is dark."""
+    try:
+        src = Bitmap(path)
+        w, h = src.Width, src.Height
+        my, mx = h // 2, w // 2
+
+        def is_white(c):
+            return c.R > 240 and c.G > 240 and c.B > 240
+
+        left = 0
+        while left < w - 1 and is_white(src.GetPixel(left, my)):
+            left += 1
+        right = w - 1
+        while right > left and is_white(src.GetPixel(right, my)):
+            right -= 1
+        top = 0
+        while top < h - 1 and is_white(src.GetPixel(mx, top)):
+            top += 1
+        bottom = h - 1
+        while bottom > top and is_white(src.GetPixel(mx, bottom)):
+            bottom -= 1
+
+        edge = src.GetPixel(left, my)
+        dark_edge = (0.30 * edge.R + 0.59 * edge.G + 0.11 * edge.B) < 80
+        if (right - left) < 40 or (bottom - top) < 40 or not dark_edge:
+            src.Dispose()
+            return path
+
+        rect = DrawRect(left, top, right - left + 1, bottom - top + 1)
+        cropped = src.Clone(rect, src.PixelFormat)
+        new_path = path[:-4] + "_trim.png"
+        cropped.Save(new_path, ImageFormat.Png)
+        cropped.Dispose()
+        src.Dispose()
+        return new_path
+    except:
+        return path
+
+
+def enhance_preview(path):
+    """If the export has a dark background, convert it to dark lines on white so the
+    drawing is easy to read. Returns the path to use."""
+    try:
+        src = Bitmap(path)
+        bg = src.GetPixel(3, 3)
+        lum = (0.30 * bg.R + 0.59 * bg.G + 0.11 * bg.B) / 255.0
+        if lum > 0.5:
+            src.Dispose()
+            return path
+        k = 2.0
+        cm = ColorMatrix()
+        for col in (0, 1, 2):
+            cm[0, col] = -k * 0.30
+            cm[1, col] = -k * 0.59
+            cm[2, col] = -k * 0.11
+            cm[4, col] = 1.0
+        attrs = ImageAttributes()
+        attrs.SetColorMatrix(cm)
+        out = Bitmap(src.Width, src.Height)
+        g = Graphics.FromImage(out)
+        g.DrawImage(src, DrawRect(0, 0, src.Width, src.Height),
+                    0, 0, src.Width, src.Height, GraphicsUnit.Pixel, attrs)
+        g.Dispose()
+        src.Dispose()
+        new_path = path[:-4] + "_light.png"
+        out.Save(new_path, ImageFormat.Png)
+        out.Dispose()
+        return new_path
+    except:
+        return path
 
 
 def export_face_previews(section_type, center, right, faces, points, dir_sign, assemblies, keep_ids):
@@ -1007,6 +1249,7 @@ def export_face_previews(section_type, center, right, faces, points, dir_sign, a
                                                  z_toward, points, dir_sign)
                 token = "VFS_FACE_{0}_{1}".format(tag, i)
                 v.Name = token
+                set_preview_style(v)
                 hide_unwanted_categories(v)
                 vids.Add(v.Id)
                 tokens.append(token)
@@ -1037,7 +1280,8 @@ def export_face_previews(section_type, center, right, faces, points, dir_sign, a
                 continue
             for i, token in enumerate(tokens):
                 if token in f:
-                    paths[i] = os.path.join(tmpdir, f)
+                    full = trim_preview(os.path.join(tmpdir, f))
+                    paths[i] = enhance_preview(full) if PREVIEW_RECOLOR else full
     except:
         pass            # previews are a convenience; fall back to choosing by name
     finally:
@@ -1048,13 +1292,15 @@ def export_face_previews(section_type, center, right, faces, points, dir_sign, a
     return paths, tmpdir
 
 
-def choose_elevation_face(section_type, center, right, faces, points, dir_sign, assemblies, keep_ids):
+def choose_elevation_face(section_type, center, right, up, faces, points, dir_sign, assemblies, keep_ids):
     """Show the four sides and return the index the user picks."""
     tmpdir = None
     try:
         paths, tmpdir = export_face_previews(section_type, center, right, faces, points,
                                              dir_sign, assemblies, keep_ids)
-        window = FaceWindow([f[0] for f in faces], paths)
+        # Plan symbol directions: x = along "right", y (down) = opposite the "up/back" axis
+        dirs = [(f[1].DotProduct(right), -f[1].DotProduct(up)) for f in faces]
+        window = FaceWindow(dirs, paths)
         window.show_dialog()
         if window.index is None:
             raise UserCancel()
@@ -1062,6 +1308,221 @@ def choose_elevation_face(section_type, center, right, faces, points, dir_sign, 
     finally:
         if tmpdir:
             shutil.rmtree(tmpdir, True)
+
+
+# ---------------- Spooling view template ----------------
+SPOOLING_TAGS = {"top": "Plan", "front": "Section", "iso": "3D"}
+
+
+def eid_num(eid):
+    """Numeric value of an ElementId on any Revit version."""
+    try:
+        return int(eid.Value)
+    except:
+        return int(eid.IntegerValue)
+
+
+def copy_param_value(src, dst):
+    """Copy one parameter value if both exist and the types match."""
+    if src is None or dst is None or dst.IsReadOnly or src.StorageType != dst.StorageType:
+        return False
+    st = src.StorageType
+    if st == DB.StorageType.String:
+        return dst.Set(src.AsString() or "")
+    if st == DB.StorageType.Integer:
+        return dst.Set(src.AsInteger())
+    if st == DB.StorageType.Double:
+        return dst.Set(src.AsDouble())
+    if st == DB.StorageType.ElementId:
+        return dst.Set(src.AsElementId())
+    return False
+
+
+def copy_spooling_parameters(template, view):
+    """Copy the values a Spooling template sets for Project Browser grouping (its custom
+    project/shared parameters and Discipline) onto a view the template does not fit.
+    Returns the number of values copied."""
+    copied = 0
+    try:
+        ids = list(template.GetTemplateParameterIds())
+    except:
+        return 0
+    disc_id = int(DB.BuiltInParameter.VIEW_DISCIPLINE)
+    for pid in ids:
+        try:
+            num = eid_num(pid)
+            if num == disc_id:
+                src = template.get_Parameter(DB.BuiltInParameter.VIEW_DISCIPLINE)
+                dst = view.get_Parameter(DB.BuiltInParameter.VIEW_DISCIPLINE)
+            elif num > 0:                      # a project or shared parameter
+                name = elem_name(doc.GetElement(pid))
+                src = template.LookupParameter(name)
+                dst = view.LookupParameter(name)
+            else:
+                continue
+            if copy_param_value(src, dst):
+                copied += 1
+        except:
+            continue
+    return copied
+
+
+def apply_spooling_template(view, tag):
+    """Apply a Spooling template that fits this view, else copy its grouping values onto it.
+    Existing templates are never edited. Returns (description, created) or (None, False)."""
+    templates = []
+    for v in DB.FilteredElementCollector(doc).OfClass(DB.View):
+        try:
+            if v.IsTemplate:
+                templates.append(v)
+        except:
+            continue
+
+    exact = [v for v in templates if elem_name(v) == SPOOLING_TEMPLATE_NAME]
+    similar = sorted((v for v in templates
+                      if v not in exact and elem_name(v).startswith(SPOOLING_NAME_PREFIX)
+                      and "spooling" in elem_name(v).lower()), key=lambda v: elem_name(v))
+    for v in exact + similar:
+        try:
+            if view.IsValidViewTemplate(v.Id):
+                view.ViewTemplateId = v.Id
+                return "template '{0}'".format(elem_name(v)), False
+        except:
+            continue
+
+    # No Spooling template fits this kind of view
+    if not CREATE_TEMPLATES_FOR_OTHER_TYPES:
+        if exact or similar:
+            source = (exact + similar)[0]
+            n = copy_spooling_parameters(source, view)
+            if n:
+                return "no '{0}' template fits this view type; copied {1} grouping value(s) from it".format(
+                    elem_name(source), n), False
+        return None, False
+
+    names = [SPOOLING_TEMPLATE_NAME, "{0} - {1}".format(SPOOLING_TEMPLATE_NAME, tag)]
+    try:
+        if not view.IsViewValidForTemplateCreation():
+            return None, False
+        template = view.CreateViewTemplate()
+    except:
+        return None, False
+    for nm in names:
+        try:
+            template.Name = nm
+            break
+        except:
+            continue
+    try:
+        view.ViewTemplateId = template.Id
+    except:
+        pass
+    hide_unwanted_categories(template)          # only for a template this script just created
+    return "new template '{0}'".format(elem_name(template)), True
+
+
+def browser_path(view):
+    """The Project Browser folders a view sits in (for the details box)."""
+    try:
+        bo = DB.BrowserOrganization.GetCurrentBrowserOrganizationForViews(doc)
+        return " > ".join(i.Name for i in bo.GetFolderItems(view.Id))
+    except:
+        return ""
+
+
+# ---------------- Floor Plan as a real plan view ----------------
+PLAN_TYPES = ()
+
+
+def plan_view_types():
+    return (DB.ViewType.FloorPlan, DB.ViewType.EngineeringPlan, DB.ViewType.CeilingPlan)
+
+
+def plan_levels():
+    return sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda l: l.Elevation)
+
+
+def find_source_plan(points):
+    """The plan to copy: the active plan view if it is one, otherwise an existing plan on the
+    level just below the selection. Returns None if there is no suitable plan."""
+    try:
+        if (isinstance(active_view, DB.ViewPlan) and not active_view.IsTemplate
+                and active_view.ViewType in plan_view_types()):
+            return active_view
+    except:
+        pass
+
+    min_z = min(p.Z for p in points)
+    best, best_elev = None, None
+    for v in DB.FilteredElementCollector(doc).OfClass(DB.ViewPlan):
+        try:
+            if v.IsTemplate or v.ViewType not in (DB.ViewType.FloorPlan, DB.ViewType.EngineeringPlan):
+                continue
+            level = v.GenLevel
+            if level is None or level.Elevation > min_z + 1.0:
+                continue
+            independent = (v.GetPrimaryViewId() == DB.ElementId.InvalidElementId)
+            key = (level.Elevation, 1 if independent else 0)
+            if best is None or key > best_elev:
+                best, best_elev = v, key
+        except:
+            continue
+    return best
+
+
+def crop_plan_to_points(view, points):
+    """Crop a plan view around the selection, keeping the plan's own orientation."""
+    try:    # free the crop from any scope box so it can be resized
+        prm = view.get_Parameter(DB.BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP)
+        if prm is not None and not prm.IsReadOnly:
+            prm.Set(DB.ElementId.InvalidElementId)
+    except:
+        pass
+    view.CropBoxActive = True
+    cb = view.CropBox
+    inv = cb.Transform.Inverse
+    xs, ys = [], []
+    for p in points:
+        lp = inv.OfPoint(p)
+        xs.append(lp.X)
+        ys.append(lp.Y)
+    box = DB.BoundingBoxXYZ()
+    box.Transform = cb.Transform
+    box.Min = DB.XYZ(min(xs) - PAD_X, min(ys) - PAD_Y, cb.Min.Z)
+    box.Max = DB.XYZ(max(xs) + PAD_X, max(ys) + PAD_Y, cb.Max.Z)
+    view.CropBox = box
+    try:
+        view.CropBoxVisible = False
+    except:
+        pass
+    set_fine_and_scale(view)
+
+
+def make_plan_copy(source, points):
+    """Duplicate the source plan and crop the copy to the selection."""
+    option = (DB.ViewDuplicateOption.WithDetailing if PLAN_COPY_WITH_DETAILING
+              else DB.ViewDuplicateOption.Duplicate)
+    view = doc.GetElement(source.Duplicate(option))
+    try:    # keep the plan's current look but unlock it, so category hiding and cropping can apply
+        view.ViewTemplateId = DB.ElementId.InvalidElementId
+    except:
+        pass
+    crop_plan_to_points(view, points)
+    return view
+
+
+def make_new_plan(points):
+    """No plan to copy: create a floor plan on the level just below the selection."""
+    vft = get_view_family_type(DB.ViewFamily.FloorPlan)
+    levels = plan_levels()
+    if vft is None or not levels:
+        raise Exception("No floor plan type or level found.")
+    min_z = min(p.Z for p in points)
+    below = [l for l in levels if l.Elevation <= min_z + 1.0]
+    level = below[-1] if below else levels[0]
+    view = DB.ViewPlan.Create(doc, vft.Id, level.Id)
+    crop_plan_to_points(view, points)
+    return view
 
 
 # ---------------- Interactive sheet placement ----------------
@@ -1174,21 +1635,48 @@ def _run_create(request, form=None):
              ("Left end", right.Negate())]
     face_index = 0
     if CHOOSE_FACE_PREVIEW:
-        face_index = choose_elevation_face(section_type, center, right, faces, points,
+        face_index = choose_elevation_face(section_type, center, right, up, faces, points,
                                            dir_sign, assemblies, keep_ids)
     face_label, front_z = faces[face_index]
 
     ids = List[DB.ElementId]([e.Id for e in elems])
     views = {}
     hidden_counts = {}
+    source_plan = find_source_plan(points)
+    plan_note = ""
+    plan_is_section = False
+    template_notes = []
+    template_created = False
 
     # Transaction 1: views
     t = DB.Transaction(doc, "Create Views From Selection")
     try:
         t.Start()
 
-        # Floor Plan: looking down. Y = plan up, Z = +world Z
-        top, checks["top"] = make_section_checked(section_type, center, right, up, world_z, points, dir_sign)
+        # Floor Plan: looking down, with the SAME orientation as the model's floor plan (the
+        # active plan view), so the field sees the plan and the sheet view the same way up.
+        # The Elevation View and 3D view keep the pipe-aligned frame.
+        top = None
+        if source_plan is not None:
+            try:
+                top = make_plan_copy(source_plan, points)
+                plan_note = "copy of plan '{0}'".format(elem_name(source_plan))
+            except Exception as plan_ex:
+                plan_note = "plan copy failed ({0})".format(plan_ex)
+        if top is None:
+            try:
+                top = make_new_plan(points)
+                plan_note += ("; " if plan_note else "") + "new floor plan on the level below the selection"
+            except Exception as plan_ex2:
+                plan_note += ("; " if plan_note else "") + "new plan failed ({0})".format(plan_ex2)
+        if top is None:
+            # Last resort: a section with the plan's orientation
+            plan_right, plan_up = get_view_vectors(active_view)
+            top, checks["top"] = make_section_checked(section_type, center, plan_right, plan_up, world_z, points, dir_sign)
+            plan_note += "; used a section with the plan orientation"
+            plan_is_section = True
+        else:
+            checks["top"] = "n/a"
         top.Name = names["top"]
         apply_template(top, "top")
         views["top"] = top
@@ -1210,8 +1698,20 @@ def _run_create(request, form=None):
             set_scale(v, k)
             hide_unwanted_categories(v)
 
+        if USE_SPOOLING_TEMPLATE:
+            for k, v in views.items():
+                text, made = apply_spooling_template(v, SPOOLING_TAGS[k])
+                if text is None:
+                    template_notes.append("{0}: Spooling not applied".format(VIEW_LABELS[k]))
+                else:
+                    template_notes.append("{0}: {1}".format(VIEW_LABELS[k], text))
+                    template_created = template_created or made
+
+        doc.Regenerate()
+        for v in views.values():
+            hide_unwanted_elements(v)
+
         if assemblies:
-            doc.Regenerate()
             for k, v in views.items():
                 hidden_counts[k] = hide_other_assemblies(v, keep_ids, assemblies)
 
@@ -1252,6 +1752,13 @@ def _run_create(request, form=None):
             else:
                 msg += "\nNo parameter with 'stratus' or 'assembly' in its name was found on the selected elements."
     msg += "\n\nElevation face chosen: {0}.".format(face_label)
+    msg += "\nFloor Plan: {0}.".format(plan_note)
+    for note in template_notes:
+        msg += "\n" + note
+    for k in ("top", "front", "iso"):
+        path = browser_path(views[k])
+        if path:
+            msg += "\nProject Browser: {0} -> {1}".format(VIEW_LABELS[k], path)
     msg += "\nView direction check: Floor Plan {0}, Elevation {1}.".format(
         checks.get("top", "not checked"), checks.get("front", "not checked"))
     if ref_pipe is not None:
@@ -1264,6 +1771,12 @@ def _run_create(request, form=None):
 
     # ----- short, user-facing summary -----
     summary = "Created 3 views for {0}. Elevation face: {1}.".format(base_name, face_label)
+    if template_created:
+        summary += " Created the Spooling view template(s)."
+    if USE_SPOOLING_TEMPLATE and any("not applied" in n for n in template_notes):
+        summary += " The Spooling group could not be applied to every view."
+    if plan_is_section:
+        summary += " The Floor Plan could not be made from a plan view, so it is a section with the plan's orientation."
     if FILTER_BY_ASSEMBLY and not assemblies:
         summary += " No {0} value was found on the selection, so nothing was filtered.".format(STRATUS_PARAM)
     if ref_pipe is None:

@@ -1,0 +1,13 @@
+
+#highlight: new
+
+# bundle title
+title:
+  "Clash\nDetection"
+
+# bundle tooltip
+tooltip: |-
+  Runs a clash test on elements within project or linked.
+
+# bundle author
+author: Mitchell Oatman

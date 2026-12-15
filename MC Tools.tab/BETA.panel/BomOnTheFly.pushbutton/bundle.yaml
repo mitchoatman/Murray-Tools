@@ -1,0 +1,23 @@
+
+#highlight: new
+
+# bundle title
+title:
+  "BOM on the Fly"
+
+# bundle tooltip
+tooltip: |-
+  Reads parameters from placed elements and builds a BOM-style table without
+  schedules, tags or shared parameters. Parameters are discovered from the
+  elements themselves, so it works on any family.
+
+  Scope: the current selection, or every model element in the active view.
+  All options are on one page (WPF dialog built in code, no XAML). Choices are
+  remembered between runs.
+  Tables placed in a view or a drafting view are saved with their settings in the
+  model. The dialog's Update Table button rebuilds one after elements change.
+  Output: pyRevit output window, CSV file, a drafting view, and/or text notes
+  placed in the active view (pick the top left corner of the table).
+
+# bundle author
+author: Mitchell Oatman

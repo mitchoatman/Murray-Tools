@@ -12,9 +12,6 @@ tooltip: |-
     2. Select Fabrication Hangers.
     3. Click Finish button in action bar.
 
-  [Shift]+Click:
-  Will add a view filter to highlight the beam hangers.
-
 # context directives are listed under `context` key, the order does not matter
 #context:
 #  - Selection

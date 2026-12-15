@@ -1,3 +1,4 @@
+# DRAFT. Items marked [CONFIRM] need a test before field use.
 from itertools import compress
 from System.Collections.Generic import List
 from Autodesk.Revit.DB import Transaction, ElementId, OverrideGraphicSettings
@@ -20,6 +21,14 @@ Shared_Params()
 
 doc = __revit__.ActiveUIDocument.Document
 uidoc = __revit__.ActiveUIDocument
+
+
+def get_id_value(eid):
+    # Revit 2024+ uses Value (64-bit); IntegerValue was removed in 2026.
+    try:
+        return eid.Value
+    except AttributeError:
+        return eid.IntegerValue
 
 
 def show_selected_elements(elements):
@@ -328,7 +337,7 @@ while True:
 
             num_to_assign = None
             for existing_elem in identical_elements[:-1]:
-                existing_key = existing_elem.Id.IntegerValue
+                existing_key = get_id_value(existing_elem.Id)
                 if existing_key in unique_elements:
                     num_to_assign = unique_elements[existing_key]
                     break
@@ -337,7 +346,7 @@ while True:
                 num_to_assign = valuepre + str(start_number).zfill(Fill_length)
                 start_number += 1
 
-            unique_elements[element.Id.IntegerValue] = num_to_assign
+            unique_elements[get_id_value(element.Id)] = num_to_assign
 
             set_parameter_by_name(element, 'Item Number', str(num_to_assign))
             set_parameter_by_name(element, 'STRATUS Item Number', str(num_to_assign))
