@@ -1,0 +1,10 @@
+layout:
+  - ImportControlPoint
+  - ControlPoint
+  - MoveControlPoint
+
+  
+background:
+#  title: 'D5D5CD'
+#  panel: '#ffe716'
+#  slideout: '#ffe716'

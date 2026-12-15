@@ -1,0 +1,16 @@
+#highlight: new
+
+# bundle title
+title:
+  "Create\nSection"
+
+# bundle tooltip
+tooltip: |-
+  Creates a section based on fabrication part selection.
+
+  [Shift]+Click:    
+  Allows selection of multiple elements to define section.
+  
+
+# bundle author
+author: Mitchell Oatman

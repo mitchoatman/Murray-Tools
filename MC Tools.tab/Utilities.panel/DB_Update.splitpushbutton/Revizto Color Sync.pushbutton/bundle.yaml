@@ -1,0 +1,29 @@
+title: "Revizto\nColor Sync"
+
+tooltip: |
+  Revizto Color Sync
+  Version 1.0.0
+
+  Synchronizes filter projection line colors
+  to solid-fill surface foreground colors
+  for Revizto exports.
+
+  Run from the dedicated 3D Revizto export view.
+
+  Features:
+  - Select individual filters
+  - Detect already synchronized filters
+  - Protect shared view templates
+  - Create dedicated native view templates
+  - Preserve compatible parameter controls
+  - Verify category visibility
+  - Verify workset visibility
+  - Inspect Revit link visibility settings
+  - Preserve section box and orientation
+  - Verify filter order and overrides
+  - Single transaction with rollback
+
+  Does not modify fabrication parts or
+  individual model element parameters.
+
+author: "LG Tools"

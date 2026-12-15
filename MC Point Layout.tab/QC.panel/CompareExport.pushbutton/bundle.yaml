@@ -1,0 +1,6 @@
+highlight: new
+
+title: "Compare\nExports"
+tooltip: >
+  Compare the original Trimble hanger layout CSV with a new export. Writes a Rev file with the
+  new and moved hangers.

@@ -1,0 +1,17 @@
+#highlight: new
+
+# bundle title
+title:
+  "Re-Host"
+
+# bundle tooltip
+tooltip: |-
+  Moves a fabrication tap (duct tap or pipe olet) onto a different straight.
+  Pick 1: the tap to move (click near the edge that mates to the host).
+  Pick 2: the straight to move it to (click the face where the tap should land).
+  Repeats until Esc. Rectangular and oval hosts: the tap lands on the clicked face. Round hosts: the tap direction snaps to 15 degree steps around the pipe.
+  If the tap cannot be placed, the change is rolled back and the attempts are listed. Log: %TEMP%\RehostTap_log.txt
+
+author: Murray Company
+
+

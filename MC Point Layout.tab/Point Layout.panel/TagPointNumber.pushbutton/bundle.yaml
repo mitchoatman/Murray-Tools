@@ -1,0 +1,20 @@
+# highlight: new
+
+# bundle title
+title:
+  "Tag Point\n Number"
+
+# bundle tooltip
+tooltip: |-
+  Adds tags to selected families with TS_Point_Number Parameter.
+
+
+# context directives are listed under `context` key, the order does not matter
+#context:
+#  - Selection
+
+# bundle help url
+#help_url: "https://www.youtube.com/watch?v=H7b8hjHbauE&t=8s&list=PLc_1PNcpnV57FWI6G8Cd09umHpSOzvamf"
+
+# bundle author
+author: Mitchell Oatman

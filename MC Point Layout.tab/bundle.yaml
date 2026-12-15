@@ -1,0 +1,17 @@
+layout:
+  - Control
+  - UG Point Layout
+  - Point Layout
+  - Wall Layout
+  - Manage
+  - Export
+  - QC
+
+
+highlight: new      # highlight as new
+#highlight: updated  # highlight as updated
+
+
+templates:
+  youtube: https://www.youtube.com/watch?v=
+  author: Mitchell Oatman
